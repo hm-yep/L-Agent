@@ -405,6 +405,13 @@ QLabel#bubbleAi {
     padding: 9px 13px; font-size: __FS_BODY__px;
 }
 QLabel#bubbleMeta { color: __TEXT3__; font-size: __FS_MICRO__px; }
+/* 思考中的占位气泡：与 AI 气泡同形，弱化成灰字 */
+QLabel#bubbleThinking {
+    background: __BUBBLE_AI__; color: __TEXT3__;
+    border: 1px solid __BUBBLE_AI_BORDER__;
+    border-top-left-radius: __RD_S__px; border-radius: __RD_XL__px;
+    padding: 9px 13px; font-size: __FS_BODY__px;
+}
 /* 对话页图片缩略图（视觉定位标注图等）：点开在工作台内看大图 */
 QLabel#imageThumb {
     background: __SURFACE2__; border: 1px solid __BORDER__;
@@ -488,10 +495,24 @@ QPushButton#historyItemBtn { background: transparent; border: none;
 QPushButton#historyItemBtn:hover { background: rgba(255, 255, 255, 26); color: __FLOAT_TEXT__; }
 QListWidget#historyList { background: transparent; border: none; padding: 0; }
 QListWidget#historyList::item { background: transparent; border: none;
-                                 padding: 0; margin-bottom: 6px; }
+                                 padding: 0; margin-bottom: 10px; }
 QListWidget#historyList::item:selected { background: transparent; }
-QWidget#historyItem { background: transparent; }
+QWidget#historyItem { background: transparent; border-radius: __RD_M__px; }
+QWidget#historyItem:hover { background: rgba(255, 255, 255, 12); }
 QLabel#historyIcon { background: transparent; }
+
+/* 聊天记录面板：实色底，避免透出桌面和终端日志；气泡按左右分栏区分角色 */
+QWidget#historyPanel { background: __SURFACE__; border: 1px solid __BORDER__; }
+QWidget#historyPanel QLabel#historyTitle { color: __TEXT__; }
+QWidget#historyPanel QLabel#historyCount { color: __TEXT3__; }
+QLabel#historyTextUser {
+    background: rgba(79, 140, 255, 26); color: __TEXT__;
+    border: 1px solid rgba(79, 140, 255, 70);
+}
+QLabel#historyTextPet {
+    background: __SURFACE2__; color: __TEXT__;
+    border: 1px solid __BORDER__;
+}
 QScrollArea#settingsScroll { background: transparent; border: none; }
 QLabel#settingsTitle { color: __FLOAT_TEXT__; font-size: __FS_LEAD__px;
                         font-weight: __WT_SEMIBOLD__; background: transparent; }

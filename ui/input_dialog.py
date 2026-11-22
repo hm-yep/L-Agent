@@ -13,6 +13,7 @@
   * 超长回复默认折叠（只显示开头一段），点「展开全文」看完整内容
 """
 
+import os
 import time
 
 from PyQt5.QtCore import QPointF, QSize, Qt, QTimer, pyqtSignal
@@ -33,11 +34,45 @@ from .icons import icon as stroke_icon
 _AVATAR_CACHE = {}
 
 
+def _portrait_avatar(size: int):
+    """用角色立绘的 idle 首帧裁出头部做头像；素材缺失返回 None。"""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(root, "assets", "characters", "idle", "idle_000.png")
+    source = QPixmap(path)
+    if source.isNull():
+        return None
+    w, h = source.width(), source.height()
+    # Q 版全身像，头部约占画面上部中间；先裁掉背景留白，再圆形裁切
+    head = source.copy(int(w * 0.10), int(h * 0.14),
+                       int(w * 0.66), int(h * 0.58))
+    scaled = head.scaled(size, size, Qt.KeepAspectRatioByExpanding,
+                         Qt.SmoothTransformation)
+    x = max(0, (scaled.width() - size) // 2)
+    y = max(0, (scaled.height() - size) // 2)
+    square = scaled.copy(x, y, size, size)
+    out = QPixmap(size, size)
+    out.fill(Qt.transparent)
+    painter = QPainter(out)
+    painter.setRenderHint(QPainter.Antialiasing)
+    clip = QPainterPath()
+    clip.addEllipse(0, 0, size, size)
+    painter.setClipPath(clip)
+    painter.drawPixmap(0, 0, square)
+    painter.end()
+    return out
+
+
 def _avatar(kind: str, size: int = 22) -> QPixmap:
-    """kind: 'user' 绿色人像 / 'pet' 橘色猫脸"""
+    """kind: 'user' 绿色人像 / 'pet' 骑士立绘头像（缺失时回退橘猫）"""
     key = (kind, size)
     if key in _AVATAR_CACHE:
         return _AVATAR_CACHE[key]
+
+    if kind == "pet":
+        portrait = _portrait_avatar(size)
+        if portrait is not None:
+            _AVATAR_CACHE[key] = portrait
+            return portrait
 
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
@@ -94,7 +129,7 @@ PANEL_WRAP_MARGIN = 8          # 窗口到面板（给阴影留白）
 SCROLLBAR_W = 20               # 竖向滚动条预留
 PANEL_HEIGHT = 800
 
-CONTENT_LABEL_W = 520          # 正文标签固定宽：换行宽度确定，高度才算得准
+CONTENT_LABEL_W = 460          # 正文标签固定宽：换行宽度确定，高度才算得准
 ITEM_W = (CONTENT_LABEL_W + 2 * ITEM_MARGIN + AVATAR_W + ITEM_GAP)
 PANEL_WIDTH = (ITEM_W + 2 * PANEL_INNER_MARGIN + 2 * PANEL_WRAP_MARGIN
                + SCROLLBAR_W)
@@ -337,6 +372,9 @@ class HistoryPanel(QWidget):
     def _init_ui(self):
         self._panel = QWidget(self)
         self._panel.setObjectName("historyPanel")
+        # QWidget 子类默认不画 QSS 背景，必须开 WA_StyledBackground，
+        # 否则面板透出桌面壁纸和别的窗口，长文本很难读。
+        self._panel.setAttribute(Qt.WA_StyledBackground, True)
         outer = QVBoxLayout(self._panel)
         outer.setContentsMargins(PANEL_INNER_MARGIN, theme.SP["m"],
                                  PANEL_INNER_MARGIN, theme.SP["m"])
@@ -457,23 +495,32 @@ class HistoryPanel(QWidget):
 
         w = QWidget()
         w.setObjectName("historyItem")
+        w.setAttribute(Qt.WA_StyledBackground, True)
+        w.setAttribute(Qt.WA_Hover, True)
         h = QHBoxLayout(w)
-        h.setContentsMargins(ITEM_MARGIN, 4, ITEM_MARGIN, 4)
+        h.setContentsMargins(ITEM_MARGIN, 6, ITEM_MARGIN, 6)
         h.setSpacing(ITEM_GAP)
+        if role == "user":
+            h.addStretch()                       # 用户靠右、回复靠左
+
+        icon = QLabel()
+        icon.setPixmap(_avatar("user" if role == "user" else "pet", AVATAR_W))
+        icon.setFixedSize(AVATAR_W, AVATAR_W)
         if role != "user":
-            h.addStretch()                       # 凌零的靠右，形成对话感
+            h.addWidget(icon, 0, Qt.AlignTop)
 
         box = QVBoxLayout()
-        box.setSpacing(2)
+        box.setSpacing(4)
         top = QHBoxLayout()
+        top.setSpacing(6)
         name = QLabel("我" if role == "user" else "凌零")
         name.setObjectName("historyNameUser" if role == "user"
                            else "historyNamePet")
         t = QLabel(self._fmt_time(ts))
         t.setObjectName("historyTime")
         top.addWidget(name)
-        top.addStretch()
         top.addWidget(t)
+        top.addStretch()
 
         # 「复制」「删除」按钮（删除按轮删除：问+答一起删）
         copy_btn = QPushButton("复制")
@@ -503,7 +550,15 @@ class HistoryPanel(QWidget):
                               else "historyTextPet")
         content.setWordWrap(True)
         content.setAlignment(Qt.AlignLeft | Qt.AlignTop)   # 文字贴顶，底距可预期
-        content.setFixedWidth(CONTENT_LABEL_W)   # 换行宽度确定，高度才算得准
+        content.ensurePolished()
+        # 短消息按自然宽度收窄，避免一句话撑满整行；长消息走固定宽度换行
+        if len(full) <= 28:
+            natural = content.fontMetrics().horizontalAdvance(full)
+            label_w = min(CONTENT_LABEL_W,
+                          max(180, natural + CONTENT_CHROME_W + 6))
+        else:
+            label_w = CONTENT_LABEL_W
+        content.setFixedWidth(label_w)
         box.addWidget(content)
 
         has_fold_btn = len(full) > FOLD_TEXT_LEN
@@ -516,20 +571,20 @@ class HistoryPanel(QWidget):
                 lambda _=False: self._toggle_fold(role, text, ts,
                                                   pair_index, item))
             fold_row = QHBoxLayout()
-            fold_row.addWidget(fold_btn)
             fold_row.addStretch()
+            fold_row.addWidget(fold_btn)
             box.addLayout(fold_row)
 
         h.addLayout(box)
         if role == "user":
-            icon = QLabel()
-            icon.setPixmap(_avatar("user", AVATAR_W))
-            icon.setFixedSize(AVATAR_W, AVATAR_W)
-            h.addWidget(icon, 0, Qt.AlignTop)
+            h.addWidget(icon, 0, Qt.AlignTop)    # 用户头像在气泡右侧
+        else:
+            h.addStretch()
 
         # 条目宽 = 上面按留白逐层加出来的 ITEM_W；总高 = 名称行 30
         # + 气泡真实高度 + （展开按钮一行）+ 条目上下留白 20
-        height = 30 + self._content_height(content, CONTENT_TEXT_W) + 20
+        height = 30 + self._content_height(
+            content, label_w - CONTENT_CHROME_W) + 20
         if has_fold_btn:
             height += 26
         item.setSizeHint(QSize(ITEM_W, height))

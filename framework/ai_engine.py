@@ -91,14 +91,29 @@ PROMPT_ACTION_POOL = """【动作池】
 15. {"action":"create_doc","doc_type":"ppt、doc、xlsx、pdf 或 html","filename":"文件名.扩展名","content":{...}}
     制作文档，由程序弹出保存对话框让用户选位置（html 生成后自动用浏览器打开）。content 结构按类型：
     ppt : {"title":"演示标题","subtitle":"副标题(可省)","template":"模板名(可省)",
-           "slides":[{"title":"页标题","bullets":["要点1","要点2"],
+           "design":{"style":"tech","palette":{"primary":"#1B6B9A"},"font":"微软雅黑",
+                     "density":"normal","decor":"grid"},
+           "slides":[{"title":"页标题","layout":"bullets","bullets":["要点1","要点2"],
                       "image_query":"英文搜索词(可选)",
-                      "table":{"headers":["列1","列2"],"rows":[["a1","a2"],["b1","b2"]]}}]}
-    模板名可填：深空蓝(默认) / 翡翠绿 / 暖橙 / 绛紫 / 雅灰——按主题气质挑一套；
-    适合表格呈现的内容（数据对比、排期、名单、参数对照）给 table 字段，
-    headers 是表头数组，rows 是行数组（每行一个数组，数字直接写数字），
-    一页表格别超过 8 行；要点和表格可以同页；结尾致谢页程序会自动生成，不用自己写。
-    doc : {"title":"文档标题","sections":[{"heading":"章节标题","paragraphs":["段落"],"table":{"headers":["列"],"rows":[["单元格"]]}}]}
+                      "table":{"headers":["列1","列2"],"rows":[["a1","a2"]]},
+                      "stats":[{"label":"续费率","value":"88%","note":"同比+6pp"}],
+                      "timeline":[{"time":"Q1","text":"完成渠道下沉"}],
+                      "compare":{"left":{"title":"方案A","items":["成本低"]},
+                                 "right":{"title":"方案B","items":["见效快"]}},
+                      "steps":["调研","试点","推广"]}]}
+    design 是设计决策（都可省）：style 可选 minimal / tech / warm / academic / bold / elegant，
+    palette 里 primary / accent / background 只写要改的颜色（中文色名或 #十六进制），
+    density 可选 compact / normal / airy，decor 可选 none / lines / circles / grid / blocks。
+    layout 是每页版式（不写则由程序按内容自动选）：
+    bullets(要点) / cards(2~4 条短要点卡片) / quote(单句引用) /
+    stats(数据卡片，必须配 stats) / timeline(时间线，配 timeline) /
+    compare(左右对比，配 compare) / steps(流程步骤，配 steps) /
+    table(表格，配 table)。数字成果用 stats，进程用 timeline，
+    方案对比用 compare，操作流程用 steps，单句金句用 quote。
+    一页表格别超过 8 行；结尾致谢页程序会自动生成，不用自己写。
+    doc : {"title":"文档标题","sections":[{"heading":"章节标题","paragraphs":["段落"],"table":{"headers":["列"],"rows":[["单元格"]]},"stats":[{"label":"指标","value":"88%"}],"timeline":[{"time":"Q1","text":"事件"}],"compare":{"left":{"title":"A","items":["..."]},"right":{"title":"B","items":["..."]}},"steps":["第一步","第二步"]}]}
+          sections 里的 stats / timeline / compare / steps 会自动渲染成表格或有序步骤；
+          可加与 content 平级的 "design"（同 ppt），用于统一配色与字体。
     pdf : {"title":"PDF标题","subtitle":"副标题(可省)","sections":[{"heading":"章节标题","paragraphs":["段落"],"table":{"headers":["列"],"rows":[["单元格"]]}}]}
           结构与 doc 相同，生成带可复制文字层的中文 PDF，支持保存到桌面等指定位置
     xlsx: {"sheets":[{"name":"工作表名","headers":["列头1","列头2"],"rows":[["行数据1","行数据2"]]}]}
@@ -203,8 +218,14 @@ PROMPT_RULES = """【重要规则】
   禁止三五个字的干瘪短语，禁止"各种要点""相关内容"这类空话；
   有数据支撑的内容（对比/排期/名单/参数）至少安排 1~2 页用 table 字段呈现；
   若某页适合配图，可给该页加 image_query（2~4 个英文搜索词），
-  没配图库 Key 时程序会自动忽略；template 字段给一套模板名
-  （深空蓝/翡翠绿/暖橙/绛紫/雅灰，按主题气质选）。
+  没配图库 Key 时程序会自动忽略。
+- 每次做文档前先做一次设计判断（不用写出来）：受众是谁、什么场合、
+  要正式还是活泼、信息密度高还是低；再据此给 content.design 和每页 layout，
+  不要每次都套默认模板。正式汇报偏 academic / minimal，科技产品偏 tech，
+  营销活动偏 warm / bold，高端品牌偏 elegant。
+- 有数字成果的页用 layout:"stats" 并给 stats 数组；有时间进程用 timeline；
+  有方案对比用 compare；有操作流程用 steps；一句核心观点用 quote。
+  这些版式比纯要点更有表现力，但一页只选一种，别混着堆。
 - 用户一句话安排了多件有先后顺序的事（"先A，再B，最后C"）：【必须】只返回
   show_plan（按顺序拆成 2~6 步，一步一件事，步骤写具体动作）+ 一句 show_bubble
   说明，等用户在计划卡确认后系统会逐步推进；绝不在同一回复里把几件事一起做。

@@ -106,6 +106,119 @@ def resolve_template(spec: dict) -> dict:
     return PPT_TEMPLATES["深空蓝"]
 
 
+# ============================================================
+# 模型自主设计：design 字段（风格 / 调色板 / 字体 / 密度 / 装饰）
+# 优先级：用户 style > design.palette > design.style 预设 > 模板默认
+# ============================================================
+DESIGN_STYLES = {
+    "minimal": {"theme": (0x3A, 0x3A, 0x3A), "accent": (0x8A, 0x8A, 0x8A),
+                "tint": (0xF5, 0xF6, 0xF7), "decor": "lines"},
+    "tech": {"theme": (0x1B, 0x6B, 0x9A), "accent": (0x35, 0xC3, 0xF2),
+             "tint": (0xEE, 0xF4, 0xF9), "decor": "grid"},
+    "warm": {"theme": (0xD9, 0x66, 0x1F), "accent": (0xF7, 0xA3, 0x3B),
+             "tint": (0xFC, 0xF3, 0xEA), "decor": "circles"},
+    "academic": {"theme": (0x3D, 0x5A, 0x80), "accent": (0x98, 0xC1, 0xD9),
+                 "tint": (0xF0, 0xF4, 0xF8), "decor": "lines"},
+    "bold": {"theme": (0xE6, 0x39, 0x46), "accent": (0xFF, 0xB7, 0x03),
+             "tint": (0xFF, 0xF4, 0xE6), "decor": "blocks"},
+    "elegant": {"theme": (0x6B, 0x3F, 0xA0), "accent": (0xB0, 0x8A, 0xE8),
+                "tint": (0xF4, 0xF0, 0xFA), "decor": "circles"},
+}
+
+
+def resolve_design(spec: dict) -> dict:
+    """解析 spec.design：模型按需求分析结果给出的设计决策。
+
+    识别字段：style（预设风格名）、palette（primary/accent/background，
+    中文色名或 # 十六进制）、font、density（compact/normal/airy）、
+    decor（none/lines/circles/grid/blocks）。只返回能识别的部分。
+    """
+    design = spec.get("design") if isinstance(spec, dict) else None
+    if not isinstance(design, dict):
+        design = {}
+    style_name = _clean(design.get("style"), 20).lower()
+    preset = DESIGN_STYLES.get(style_name, {})
+    out = {}
+    for key in ("theme", "accent", "tint"):
+        rgb = parse_color(design.get(key)) or preset.get(key)
+        if rgb:
+            out[key] = rgb
+    palette = design.get("palette")
+    if isinstance(palette, dict):
+        for key, alias in (("theme", "primary"), ("accent", "accent"),
+                           ("tint", "background")):
+            rgb = parse_color(palette.get(alias))
+            if rgb:
+                out[key] = rgb
+    font = _clean(design.get("font"), 20)
+    if font and len(font) >= 2:
+        out["font"] = font
+    density = _clean(design.get("density"), 10).lower()
+    if density in ("compact", "normal", "airy"):
+        out["density"] = density
+    decor = _clean(design.get("decor"), 10).lower()
+    if decor in ("none", "lines", "circles", "grid", "blocks"):
+        out["decor"] = decor
+    elif preset.get("decor"):
+        out["decor"] = preset["decor"]
+    return out
+
+
+def apply_design(palette: dict, design: dict) -> dict:
+    """把模型给的设计参数叠加到模板调色板上（就地修改并返回）"""
+    if not design:
+        return palette
+    for key in ("theme", "accent", "tint"):
+        if design.get(key):
+            palette[key] = design[key]
+    if design.get("font"):
+        palette["font"] = design["font"]
+    for key in ("density", "decor"):
+        if design.get(key):
+            palette[key] = design[key]
+    return palette
+
+
+def _derived_table(sec: dict):
+    """把 stats / timeline / compare 转成通用表格，供 Word/PDF/HTML 复用"""
+    stats = sec.get("stats")
+    if isinstance(stats, list):
+        rows = [[_clean(s.get("label"), 60), _clean(s.get("value"), 30)]
+                for s in stats if isinstance(s, dict)]
+        rows = [r for r in rows if any(r)]
+        if rows:
+            return {"headers": ["指标", "数值"], "rows": rows}
+    timeline = sec.get("timeline")
+    if isinstance(timeline, list):
+        rows = [[_clean(n.get("time"), 30), _clean(n.get("text"), 120)]
+                for n in timeline if isinstance(n, dict)]
+        rows = [r for r in rows if any(r)]
+        if rows:
+            return {"headers": ["时间", "事件"], "rows": rows}
+    compare = sec.get("compare")
+    if isinstance(compare, dict):
+        left = compare.get("left") if isinstance(compare.get("left"), dict) else {}
+        right = compare.get("right") if isinstance(compare.get("right"), dict) else {}
+        left_items = _str_list(left.get("items"))[:8]
+        right_items = _str_list(right.get("items"))[:8]
+        if left_items or right_items:
+            n = max(len(left_items), len(right_items))
+            rows = [[left_items[i] if i < len(left_items) else "",
+                     right_items[i] if i < len(right_items) else ""]
+                    for i in range(n)]
+            return {"headers": [_clean(left.get("title"), 40) or "方案 A",
+                                _clean(right.get("title"), 40) or "方案 B"],
+                    "rows": rows}
+    return None
+
+
+def _section_paragraphs(sec: dict) -> list:
+    """段落 + steps 合并：steps 渲染成 1. 2. 3. 的有序条目"""
+    paragraphs = _str_list(sec.get("paragraphs"), config.DOC_MAX_TEXT)
+    steps = _str_list(sec.get("steps"))[:10]
+    return paragraphs + [f"{i}. {s}" for i, s in enumerate(steps, start=1)]
+
+
 DOC_TYPE_EXTS = {"ppt": ".pptx", "doc": ".docx", "xlsx": ".xlsx",
                  "pdf": ".pdf", "html": ".html"}
 
@@ -536,7 +649,7 @@ def _ppt_cover(prs, spec, P, W, H):
                   bold=True, font=P.get("font"))
         _ppt_text(slide, 1.25, 4.55, 10.5, 0.7, subtitle, 18, P["tint"])
 
-    _ppt_text(slide, 0.95, 6.92, 6, 0.4, "凌零 · 桌面AI助手", 10, P["tint"])
+    _ppt_text(slide, 0.95, 6.92, 6, 0.4, "L-Agent · 自动生成", 10, P["tint"])
     return slide
 
 
@@ -580,7 +693,21 @@ def _ppt_content_page(prs, item, idx, P, W, H, images):
     table = item.get("table") if isinstance(item.get("table"), dict) else None
     img_data = images.get(idx)
 
-    if bullets and not table:
+    forced = _ppt_forced_layout(item)
+    if forced == "stats":
+        _ppt_stats(slide, item, P, 1.15, 2.1, W - 2.3, 4.0)
+    elif forced == "timeline":
+        _ppt_timeline(slide, item, P, 1.15, 2.1, W - 2.3, 4.0)
+    elif forced == "compare":
+        _ppt_compare(slide, item, P, 1.15, 2.0, W - 2.3, 4.2)
+    elif forced == "steps":
+        _ppt_steps(slide, item, P, 1.15, 2.35, W - 2.3, 3.7)
+    elif forced == "quote":
+        _ppt_quote(slide, _str_list(item.get("bullets"))[0], P, W)
+    elif forced == "cards":
+        _ppt_cards(slide, _str_list(item.get("bullets"))[:4], P,
+                   1.15, 2.0, W - 2.3, 4.3)
+    elif bullets and not table:
         rows_n = len(bullets) or 1
         base = P.get("body_size", 18)          # 用户定的正文字号（默认自适应）
         size = base if rows_n <= 6 else (max(base - 2, 12)
@@ -600,8 +727,14 @@ def _ppt_content_page(prs, item, idx, P, W, H, images):
                 _bullets_box(slide, bullets, 1.15, 2.0, W - 2.3, 4.4,
                              size=size, space=space, P=P)
         else:
-            _bullets_box(slide, bullets, 1.15, 2.0, W - 2.3, 4.4,
-                         size=size, space=space, P=P)
+            layout = _ppt_pick_layout(bullets, P)
+            if layout == "cards":
+                _ppt_cards(slide, bullets, P, 1.15, 2.0, W - 2.3, 4.3)
+            elif layout == "quote":
+                _ppt_quote(slide, bullets[0], P, W)
+            else:
+                _bullets_box(slide, bullets, 1.15, 2.0, W - 2.3, 4.4,
+                             size=size, space=space, P=P)
     elif table:
         headers = _str_list(table.get("headers"))[:_PPT_TABLE_MAX_COLS]
         rows_raw = table.get("rows")
@@ -629,7 +762,7 @@ def _ppt_content_page(prs, item, idx, P, W, H, images):
                   P["theme"], align="center")
 
     # 页脚 + 页码徽章（在彩色底上，卡片外）
-    _ppt_text(slide, 0.95, 7.0, 5, 0.35, "凌零 · 桌面AI助手", 9, P["gray"])
+    _ppt_text(slide, 0.95, 7.0, 5, 0.35, "L-Agent · 自动生成", 9, P["gray"])
     _ppt_circle(slide, 12.35, 6.92, 0.42, P["theme"],
                 text=str(idx + 1), text_size=11)
     return slide
@@ -714,7 +847,7 @@ def _ppt_closing(prs, spec, P, W, H):
     _ppt_text(slide, 1.6, 4.6, W - 3.2, 0.6,
               _clean(spec.get("title"), 60) or "", 15, P["tint"],
               align="center")
-    _ppt_text(slide, 1.6, 6.85, W - 3.2, 0.4, "凌零 · 桌面AI助手", 10,
+    _ppt_text(slide, 1.6, 6.85, W - 3.2, 0.4, "L-Agent · 自动生成", 10,
               P["tint"], align="center")
     return slide
 
@@ -734,7 +867,8 @@ def _gen_ppt(spec: dict, path: str, images: dict):
         raise ValueError("缺少 slides 内容")
 
     P = resolve_template(spec)
-    apply_palette_style(P, resolve_style(spec))   # 用户样式覆盖默认主题
+    apply_design(P, resolve_design(spec))         # 模型给出的设计参数
+    apply_palette_style(P, resolve_style(spec))   # 用户显式样式优先级最高
     prs = Presentation()
     prs.slide_width = Inches(13.333)            # 16:9
     prs.slide_height = Inches(7.5)
@@ -745,6 +879,170 @@ def _gen_ppt(spec: dict, path: str, images: dict):
         _ppt_content_page(prs, item, idx, P, W, H, images)
     _ppt_closing(prs, spec, P, W, H)
     prs.save(path)
+
+
+def _ppt_forced_layout(item: dict) -> str:
+    """模型显式指定 layout 且数据齐全时返回该版式，否则走自动推断"""
+    layout = _clean(item.get("layout"), 20).lower()
+    if layout == "stats" and isinstance(item.get("stats"), list) \
+            and item["stats"]:
+        return "stats"
+    if layout == "timeline" and isinstance(item.get("timeline"), list) \
+            and item["timeline"]:
+        return "timeline"
+    if layout == "compare" and isinstance(item.get("compare"), dict):
+        return "compare"
+    if layout == "steps" and _str_list(item.get("steps")):
+        return "steps"
+    if layout == "quote" and _str_list(item.get("bullets")):
+        return "quote"
+    if layout == "cards" and _str_list(item.get("bullets")):
+        return "cards"
+    return ""
+
+
+def _ppt_stats(slide, item, P, x, y, w, h):
+    """数据页：3~4 个大数字卡片"""
+    items = [s for s in (item.get("stats") or []) if isinstance(s, dict)][:4]
+    if not items:
+        return False
+    n = len(items)
+    gap = 0.32
+    cw = (w - gap * (n - 1)) / n
+    for i, stat in enumerate(items):
+        cx = x + i * (cw + gap)
+        _ppt_rect(slide, cx, y + 0.35, cw, h - 0.7, P["theme"])
+        _ppt_text(slide, cx, y + 0.75, cw, 1.5,
+                  _clean(stat.get("value"), 20), 40, (255, 255, 255),
+                  bold=True, align="center")
+        _ppt_text(slide, cx, y + 2.35, cw, 0.5,
+                  _clean(stat.get("label"), 40), 16, (255, 255, 255),
+                  align="center")
+        note = _clean(stat.get("note"), 60)
+        if note:
+            _ppt_text(slide, cx, y + 2.95, cw, 0.5, note, 11, P["tint"],
+                      align="center")
+    return True
+
+
+def _ppt_timeline(slide, item, P, x, y, w, h):
+    """时间线页：横向轴线 + 节点"""
+    nodes = [n for n in (item.get("timeline") or [])
+             if isinstance(n, dict)][:5]
+    if len(nodes) < 2:
+        return False
+    _ppt_rect(slide, x + 0.3, y + 1.42, w - 0.6, 0.05, P["theme"])
+    step = (w - 0.6) / max(len(nodes) - 1, 1)
+    for i, node in enumerate(nodes):
+        cx = x + 0.3 + i * step
+        _ppt_circle(slide, cx - 0.17, y + 1.26, 0.34, P["accent"])
+        _ppt_text(slide, cx - 1.15, y + 0.45, 2.3, 0.5,
+                  _clean(node.get("time"), 30), 14, P["theme"],
+                  bold=True, align="center")
+        _ppt_text(slide, cx - 1.15, y + 1.9, 2.3, h - 2.0,
+                  _clean(node.get("text"), 90), 12, P["text"],
+                  align="center")
+    return True
+
+
+def _ppt_compare(slide, item, P, x, y, w, h):
+    """左右对比页：两栏对照"""
+    compare = item.get("compare")
+    if not isinstance(compare, dict):
+        return False
+    left = compare.get("left") if isinstance(compare.get("left"), dict) else {}
+    right = compare.get("right") if isinstance(compare.get("right"), dict) else {}
+    left_items = _str_list(left.get("items"))[:6]
+    right_items = _str_list(right.get("items"))[:6]
+    if not left_items and not right_items:
+        return False
+    cw = (w - 0.4) / 2
+    for i, (side, items) in enumerate(((left, left_items),
+                                       (right, right_items))):
+        cx = x + i * (cw + 0.4)
+        _ppt_rect(slide, cx, y, cw, 0.62, P["theme"] if i == 0 else P["accent"])
+        _ppt_text(slide, cx, y + 0.1, cw, 0.45,
+                  _clean(side.get("title"), 40)
+                  or ("方案 A" if i == 0 else "方案 B"),
+                  16, (255, 255, 255), bold=True, align="center")
+        _bullets_box(slide, items, cx + 0.2, y + 0.85, cw - 0.4, h - 0.95,
+                     size=14, space=8, P=P)
+    return True
+
+
+def _ppt_steps(slide, item, P, x, y, w, h):
+    """流程页：编号圆 + 箭头推进"""
+    steps = _str_list(item.get("steps"))[:5]
+    if len(steps) < 2:
+        return False
+    n = len(steps)
+    gap = 0.22
+    cw = (w - gap * (n - 1)) / n
+    for i, text in enumerate(steps):
+        cx = x + i * (cw + gap)
+        _ppt_circle(slide, cx + cw / 2 - 0.28, y + 0.1, 0.56,
+                    P["theme"], text=str(i + 1), text_size=15)
+        _ppt_text(slide, cx, y + 0.85, cw, h - 0.95, text, 13,
+                  P["text"], align="center")
+        if i < n - 1:
+            _ppt_text(slide, cx + cw - 0.02, y + 0.22, 0.3, 0.3, "→", 16,
+                      P["accent"], bold=True)
+    return True
+
+
+def _ppt_pick_layout(bullets, P) -> str:
+    """按内容形状选版式：用户显式指定字号/行距时一律走列表，保证样式可控"""
+    if P.get("body_size") or P.get("line_spacing"):
+        return "list"
+    if 2 <= len(bullets) <= 4 and all(len(b) <= 26 for b in bullets):
+        return "cards"
+    if len(bullets) == 1 and len(bullets[0]) <= 42:
+        return "quote"
+    return "list"
+
+
+def _ppt_cards(slide, bullets, P, x, y, w, h):
+    """2×2 或 1×3 卡片：序号圆 + 白卡 + 短要点"""
+    from pptx.dml.color import RGBColor
+    from pptx.enum.shapes import MSO_SHAPE
+    from pptx.util import Inches, Pt
+
+    n = len(bullets)
+    cols = 3 if n == 3 else 2
+    rows = (n + cols - 1) // cols
+    gap = 0.3
+    cw = (w - gap * (cols - 1)) / cols
+    ch = (h - gap * (rows - 1)) / rows
+    size = 16 if max(len(b) for b in bullets) <= 16 else 14
+    for i, text in enumerate(bullets):
+        r, c = divmod(i, cols)
+        cx = x + c * (cw + gap)
+        cy = y + r * (ch + gap)
+        card = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE, Inches(cx), Inches(cy),
+            Inches(cw), Inches(ch))
+        card.fill.solid()
+        card.fill.fore_color.rgb = RGBColor(255, 255, 255)
+        card.line.color.rgb = RGBColor(*P["accent"])
+        card.line.width = Pt(0.9)
+        card.shadow.inherit = False
+        try:
+            card.adjustments[0] = 0.06
+        except (IndexError, ValueError):
+            pass
+        _ppt_circle(slide, cx + 0.22, cy + 0.22, 0.4, P["theme"],
+                    text=str(i + 1), text_size=11)
+        _ppt_text(slide, cx + 0.22, cy + 0.76, cw - 0.44, ch - 0.94,
+                  text, size, P["text"])
+
+
+def _ppt_quote(slide, text, P, W):
+    """单条长要点做成居中引用句"""
+    _ppt_text(slide, 1.0, 1.9, 1.2, 1.2, "“", 92, P["accent"], bold=True)
+    size = 24 if len(text) <= 24 else (20 if len(text) <= 34 else 17)
+    box = _ppt_text(slide, 2.2, 2.4, W - 4.4, 2.6, text, size, P["text"])
+    for p in box.text_frame.paragraphs:
+        p.line_spacing = 1.35
 
 
 def _bullets_box(slide, bullets, x, y, w, h, size=17, space=12, P=None):
@@ -778,10 +1076,100 @@ def _bullets_box(slide, bullets, x, y, w, h, size=17, space=12, P=None):
 # ------------------------------------------------------------
 # Word（标题/章节主题色）
 # ------------------------------------------------------------
-def _gen_doc(spec: dict, path: str):
-    import docx
+def _docx_run(run, font, size=None, bold=None, color=None):
+    """设置 run 的中英文字体（eastAsia 单独设，否则中文会回退默认字体）"""
     from docx.oxml.ns import qn
-    from docx.shared import Pt, RGBColor
+    from docx.shared import Pt
+
+    run.font.name = font
+    rpr = run._element.get_or_add_rPr()
+    rpr.get_or_add_rFonts().set(qn("w:eastAsia"), font)
+    if size is not None:
+        run.font.size = Pt(size)
+    if bold is not None:
+        run.font.bold = bold
+    if color is not None:
+        run.font.color.rgb = color
+
+
+def _docx_shade(cell, hex_fill):
+    """单元格底纹（十六进制不带 #）"""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    tc_pr = cell._tc.get_or_add_tcPr()
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:color"), "auto")
+    shd.set(qn("w:fill"), hex_fill)
+    tc_pr.append(shd)
+
+
+def _docx_table_borders(table, hex_color="D8E2EA", size=4):
+    """把默认的黑色网格换成浅灰细线"""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    tbl_pr = table._tbl.tblPr
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        el = OxmlElement(f"w:{edge}")
+        el.set(qn("w:val"), "single")
+        el.set(qn("w:sz"), str(size))
+        el.set(qn("w:space"), "0")
+        el.set(qn("w:color"), hex_color)
+        borders.append(el)
+    tbl_pr.append(borders)
+
+
+def _docx_rule(document, rgb):
+    """封面标题下的短分隔线（用段落底边框实现）"""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Pt
+
+    p = document.add_paragraph()
+    p.paragraph_format.left_indent = Cm(6.2)
+    p.paragraph_format.right_indent = Cm(6.2)
+    p.paragraph_format.space_before = Pt(8)
+    p.paragraph_format.space_after = Pt(12)
+    p_pr = p._p.get_or_add_pPr()
+    p_bdr = OxmlElement("w:pBdr")
+    bottom = OxmlElement("w:bottom")
+    bottom.set(qn("w:val"), "single")
+    bottom.set(qn("w:sz"), "12")
+    bottom.set(qn("w:space"), "1")
+    bottom.set(qn("w:color"), "%02X%02X%02X" % rgb)
+    p_bdr.append(bottom)
+    p_pr.append(p_bdr)
+
+
+def _docx_page_number(paragraph, font, size=9, color=None):
+    """插入 PAGE 域（Word 打开后自动显示页码）"""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    run = paragraph.add_run()
+    begin = OxmlElement("w:fldChar")
+    begin.set(qn("w:fldCharType"), "begin")
+    instr = OxmlElement("w:instrText")
+    instr.set(qn("xml:space"), "preserve")
+    instr.text = " PAGE "
+    end = OxmlElement("w:fldChar")
+    end.set(qn("w:fldCharType"), "end")
+    run._r.append(begin)
+    run._r.append(instr)
+    run._r.append(end)
+    _docx_run(run, font, size=size, color=color)
+
+
+def _gen_doc(spec: dict, path: str):
+    """Word：封面 + 目录 + 分层标题 + 首行缩进正文 + 主题色表格 + 页眉页脚"""
+    import docx
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Pt, RGBColor
 
     sections = spec.get("sections")
     if isinstance(sections, dict):
@@ -791,52 +1179,144 @@ def _gen_doc(spec: dict, path: str):
     sections = sections[: config.DOC_MAX_SLIDES]
 
     style = resolve_style(spec)
+    design = resolve_design(spec)
+    font = style.get("font") or design.get("font") or "微软雅黑"
+    body_size = style.get("body_size") or 11
+    line_spacing = style.get("line_spacing") or 1.6
+    title_size = style.get("title_size") or 30
+    title_color = RGBColor(*(style.get("title_color") or _DARK))
+    accent_rgb = (style.get("accent_color") or design.get("theme") or _THEME)
+    accent = RGBColor(*accent_rgb)
+    gray = RGBColor(0x7A, 0x8B, 0x99)
+
     document = docx.Document()
-    try:    # 母版样式上标题色（用户指定颜色优先，个别模板缺样式时忽略）
-        document.styles["Title"].font.color.rgb = RGBColor(
-            *(style.get("title_color") or _DARK))
-        document.styles["Heading 1"].font.color.rgb = RGBColor(
-            *(style.get("accent_color") or _THEME))
-    except (KeyError, AttributeError):
-        pass
-    if style.get("body_size") or style.get("line_spacing") \
-            or style.get("font"):
-        try:    # 正文样式：字号 / 行距 / 字体（含中文 eastAsia 字体名）
-            normal = document.styles["Normal"]
-            if style.get("body_size"):
-                normal.font.size = Pt(style["body_size"])
-            if style.get("font"):
-                normal.font.name = style["font"]
-                rpr = normal.element.get_or_add_rPr()
-                rpr.get_or_add_rFonts().set(qn("w:eastAsia"), style["font"])
-            if style.get("line_spacing"):
-                normal.paragraph_format.line_spacing = style["line_spacing"]
+    page = document.sections[0]
+    page.top_margin, page.bottom_margin = Cm(2.4), Cm(2.2)
+    page.left_margin, page.right_margin = Cm(2.8), Cm(2.6)
+
+    normal = document.styles["Normal"]
+    normal.font.name = font
+    normal.font.size = Pt(body_size)
+    normal.element.get_or_add_rPr().get_or_add_rFonts().set(
+        qn("w:eastAsia"), font)
+    normal.paragraph_format.line_spacing = line_spacing
+    normal.paragraph_format.space_after = Pt(6)
+
+    for name, size, color in (
+            ("Title", title_size, title_color),
+            ("Heading 1", max(body_size + 6, 16), accent),
+            ("Heading 2", max(body_size + 3, 13), title_color)):
+        try:
+            st = document.styles[name]
+            st.font.name = font
+            st.font.size = Pt(size)
+            st.font.color.rgb = color
+            st.element.get_or_add_rPr().get_or_add_rFonts().set(
+                qn("w:eastAsia"), font)
         except (KeyError, AttributeError):
             pass
-    document.add_heading(_clean(spec.get("title"), 100) or "未命名文档", 0)
+
+    title = _clean(spec.get("title"), 100) or "未命名文档"
+    subtitle = _clean(spec.get("subtitle"), 160)
+
+    # ---- 封面 ----
+    for _ in range(5):
+        document.add_paragraph()
+    p = document.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    _docx_run(p.add_run(title), font, size=title_size, bold=True,
+              color=title_color)
+    _docx_rule(document, accent_rgb)
+    if subtitle:
+        p = document.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        _docx_run(p.add_run(subtitle), font, size=body_size + 2, color=gray)
+    p = document.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.space_before = Pt(10)
+    _docx_run(p.add_run(time.strftime("%Y 年 %m 月 %d 日")), font,
+              size=body_size, color=gray)
+    document.add_page_break()
+
+    # ---- 目录（章节 >= 2 才生成）----
+    if len(sections) >= 2:
+        document.add_heading("目录", level=1)
+        for i, sec in enumerate(sections, start=1):
+            if not isinstance(sec, dict):
+                continue
+            heading = _clean(sec.get("heading"), 100)
+            if not heading:
+                continue
+            p = document.add_paragraph()
+            p.paragraph_format.space_after = Pt(4)
+            _docx_run(p.add_run(f"{i}.  {heading}"), font, size=body_size,
+                      color=RGBColor(0x33, 0x33, 0x33))
+        document.add_page_break()
+
+    # ---- 正文 ----
     for sec in sections:
         if not isinstance(sec, dict):
             continue
-        document.add_heading(_clean(sec.get("heading"), 100) or " ", level=1)
-        for para in _str_list(sec.get("paragraphs"), config.DOC_MAX_TEXT):
-            document.add_paragraph(para)
-        table = sec.get("table")
-        if isinstance(table, dict):
-            headers = _str_list(table.get("headers"))[:20]
-            rows = table.get("rows")
-            if headers and isinstance(rows, list):
-                rows = [r for r in rows if isinstance(r, (list, tuple))]
-                rows = rows[: config.DOC_MAX_ROWS]
-                t = document.add_table(rows=1 + len(rows), cols=len(headers))
-                t.style = "Table Grid"
-                for j, h in enumerate(headers):
-                    t.rows[0].cells[j].text = _clean(h)
-                    for run in t.rows[0].cells[j].paragraphs[0].runs:
-                        run.font.bold = True
-                for i, row in enumerate(rows, start=1):
-                    for j in range(len(headers)):
-                        cell = row[j] if j < len(row) else ""
-                        t.rows[i].cells[j].text = _clean(cell, config.DOC_MAX_TEXT)
+        heading = _clean(sec.get("heading"), 100)
+        if heading:
+            document.add_heading(heading, level=1)
+        for text in _section_paragraphs(sec):
+            body = text.lstrip()
+            if body[:2] in ("- ", "· ", "• "):
+                p = document.add_paragraph(body[2:], style="List Bullet")
+                p.paragraph_format.space_after = Pt(3)
+                continue
+            p = document.add_paragraph()
+            p.paragraph_format.first_line_indent = Pt(body_size * 2)
+            p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            _docx_run(p.add_run(text), font, size=body_size)
+
+        table = sec.get("table") or _derived_table(sec)
+        if not isinstance(table, dict):
+            continue
+        headers = _str_list(table.get("headers"))[:20]
+        rows_raw = table.get("rows")
+        if not headers or not isinstance(rows_raw, list):
+            continue
+        rows = [r for r in rows_raw if isinstance(r, (list, tuple))]
+        rows = rows[: config.DOC_MAX_ROWS]
+        if not rows:
+            continue
+        t = document.add_table(rows=1 + len(rows), cols=len(headers))
+        t.alignment = WD_TABLE_ALIGNMENT.CENTER
+        t.autofit = True
+        _docx_table_borders(t)
+        for j, head in enumerate(headers):
+            cell = t.rows[0].cells[j]
+            cell.text = ""
+            cp = cell.paragraphs[0]
+            cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            _docx_run(cp.add_run(_clean(head, 60)), font, size=body_size - 0.5,
+                      bold=True, color=RGBColor(255, 255, 255))
+            _docx_shade(cell, _css_hex(accent_rgb).lstrip("#"))
+        for i, row in enumerate(rows, start=1):
+            for j in range(len(headers)):
+                cell = t.rows[i].cells[j]
+                cell.text = ""
+                cp = cell.paragraphs[0]
+                cp.paragraph_format.space_after = Pt(0)
+                _docx_run(cp.add_run(_clean(
+                    row[j] if j < len(row) else "", config.DOC_MAX_TEXT)),
+                    font, size=body_size - 0.5)
+                if i % 2 == 0:
+                    _docx_shade(cell, "EEF4F9")
+        document.add_paragraph()
+
+    # ---- 页眉 / 页脚 ----
+    header = page.header.paragraphs[0]
+    header.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    _docx_run(header.add_run(title), font, size=9, color=gray)
+    footer = page.footer.paragraphs[0]
+    footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    _docx_run(footer.add_run("第 "), font, size=9, color=gray)
+    _docx_page_number(footer, font, size=9, color=gray)
+    _docx_run(footer.add_run(" 页"), font, size=9, color=gray)
+
     document.save(path)
 
 
@@ -878,7 +1358,7 @@ def _pdf_font_name(style: dict) -> str:
 
 
 def _gen_pdf(spec: dict, path: str):
-    """把与 Word 同构的 sections 渲染成带中文文字层的 PDF"""
+    """PDF：封面 + 目录 + 色条标题 + 首行缩进正文 + 自适应表格 + 页眉页脚"""
     from xml.sax.saxutils import escape
 
     from reportlab.lib import colors
@@ -886,8 +1366,8 @@ def _gen_pdf(spec: dict, path: str):
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
-    from reportlab.platypus import (Paragraph, SimpleDocTemplate, Spacer,
-                                    Table, TableStyle)
+    from reportlab.platypus import (PageBreak, Paragraph, SimpleDocTemplate,
+                                    Spacer, Table, TableStyle)
 
     sections = spec.get("sections")
     if isinstance(sections, dict):
@@ -897,81 +1377,148 @@ def _gen_pdf(spec: dict, path: str):
     sections = sections[: config.DOC_MAX_SLIDES]
 
     style = resolve_style(spec)
-    font_name = _pdf_font_name(style)
+    design = resolve_design(spec)
+    font_name = _pdf_font_name(
+        {"font": style.get("font") or design.get("font")})
     title_size = style.get("title_size") or 26
     body_size = style.get("body_size") or 11
     line_spacing = style.get("line_spacing") or 1.65
     title_color = colors.HexColor(_css_hex(style.get("title_color") or _DARK))
-    accent_color = colors.HexColor(_css_hex(style.get("accent_color") or _THEME))
+    accent_color = colors.HexColor(_css_hex(
+        style.get("accent_color") or design.get("theme") or _THEME))
     text_color = colors.HexColor("#26303A")
     gray_color = colors.HexColor("#7A8B99")
 
     def para_style(name, **kwargs):
         kwargs.setdefault("textColor", text_color)
-        return ParagraphStyle(name, fontName=font_name, wordWrap="CJK", **kwargs)
+        return ParagraphStyle(name, fontName=font_name, wordWrap="CJK",
+                              **kwargs)
 
-    title_style = para_style(
-        "PdfTitle", fontSize=title_size, leading=title_size * 1.25,
-        alignment=TA_CENTER, textColor=title_color, spaceAfter=7 * mm)
-    subtitle_style = para_style(
-        "PdfSubtitle", fontSize=body_size, leading=body_size * 1.5,
-        alignment=TA_CENTER, textColor=gray_color, spaceAfter=9 * mm)
+    cover_title_style = para_style(
+        "PdfCoverTitle", fontSize=title_size + 6,
+        leading=(title_size + 6) * 1.3, alignment=TA_CENTER,
+        textColor=title_color)
+    cover_sub_style = para_style(
+        "PdfCoverSub", fontSize=body_size + 2,
+        leading=(body_size + 2) * 1.5, alignment=TA_CENTER,
+        textColor=gray_color)
+    cover_meta_style = para_style(
+        "PdfCoverMeta", fontSize=body_size, leading=body_size * 1.5,
+        alignment=TA_CENTER, textColor=gray_color)
     heading_style = para_style(
         "PdfHeading", fontSize=max(body_size + 4, 16),
-        leading=max(body_size + 4, 16) * 1.4, textColor=accent_color,
-        spaceBefore=4 * mm, spaceAfter=3 * mm, keepWithNext=True)
+        leading=max(body_size + 4, 16) * 1.35, textColor=accent_color)
+    toc_style = para_style(
+        "PdfToc", fontSize=body_size + 0.5,
+        leading=(body_size + 0.5) * 1.7, textColor=text_color)
     body_style = para_style(
         "PdfBody", fontSize=body_size, leading=body_size * line_spacing,
-        spaceAfter=2.5 * mm)
+        spaceAfter=2.5 * mm, firstLineIndent=body_size * 2)
     cell_style = para_style(
-        "PdfCell", fontSize=min(body_size, 10), leading=min(body_size, 10) * 1.4)
+        "PdfCell", fontSize=min(body_size, 10),
+        leading=min(body_size, 10) * 1.4)
     header_cell_style = para_style(
         "PdfHeaderCell", fontSize=min(body_size, 10),
-        leading=min(body_size, 10) * 1.4, textColor=colors.white)
+        leading=min(body_size, 10) * 1.4, textColor=colors.white,
+        alignment=TA_CENTER)
 
     title = _clean(spec.get("title"), 120) or "未命名文档"
     subtitle = _clean(spec.get("subtitle"), 160)
     left = right = 20 * mm
+    usable_width = A4[0] - left - right
     doc = SimpleDocTemplate(
         path, pagesize=A4, leftMargin=left, rightMargin=right,
-        topMargin=20 * mm, bottomMargin=20 * mm,
-        title=title, author="凌零 · 桌面AI助手")
-    story = [Paragraph(escape(title), title_style)]
-    if subtitle:
-        story.append(Paragraph(escape(subtitle), subtitle_style))
+        topMargin=22 * mm, bottomMargin=20 * mm,
+        title=title, author="L-Agent")
 
-    usable_width = A4[0] - left - right
+    def heading_flow(text):
+        """标题左侧竖色条（Table 两列实现）"""
+        bar = Table([["", Paragraph(escape(text), heading_style)]],
+                    colWidths=[3, usable_width - 3])
+        bar.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (0, 0), accent_color),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (0, 0), 0),
+            ("RIGHTPADDING", (0, 0), (0, 0), 0),
+            ("LEFTPADDING", (1, 0), (1, 0), 8),
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ]))
+        return bar
+
+    story = [Spacer(1, 55 * mm),
+             Paragraph(escape(title), cover_title_style),
+             Spacer(1, 6 * mm)]
+    rule = Table([[""]], colWidths=[55 * mm], rowHeights=[1.4])
+    rule.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), accent_color),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    rule.hAlign = "CENTER"
+    story.append(rule)
+    if subtitle:
+        story.append(Spacer(1, 8 * mm))
+        story.append(Paragraph(escape(subtitle), cover_sub_style))
+    story.append(Spacer(1, 28 * mm))
+    story.append(Paragraph(time.strftime("%Y 年 %m 月 %d 日"),
+                           cover_meta_style))
+    story.append(PageBreak())
+
+    if len(sections) >= 2:
+        story.append(heading_flow("目录"))
+        story.append(Spacer(1, 3 * mm))
+        for i, sec in enumerate(sections, start=1):
+            if not isinstance(sec, dict):
+                continue
+            heading = _clean(sec.get("heading"), 100)
+            if heading:
+                story.append(Paragraph(f"{i}.　{escape(heading)}", toc_style))
+        story.append(PageBreak())
+
     for sec in sections:
         if not isinstance(sec, dict):
             continue
         heading = _clean(sec.get("heading"), 100)
         if heading:
-            story.append(Paragraph(escape(heading), heading_style))
-        for text in _str_list(sec.get("paragraphs"), config.DOC_MAX_TEXT):
+            story.append(Spacer(1, 4 * mm))
+            story.append(heading_flow(heading))
+            story.append(Spacer(1, 2 * mm))
+        for text in _section_paragraphs(sec):
             story.append(Paragraph(escape(text), body_style))
-        table = sec.get("table")
+        table = sec.get("table") or _derived_table(sec)
         if not isinstance(table, dict):
             continue
         headers = _str_list(table.get("headers"), 60)[:8]
         rows = table.get("rows") if isinstance(table.get("rows"), list) else []
         if not headers:
             continue
+        rows = [r for r in rows if isinstance(r, (list, tuple))]
         data = [[Paragraph(escape(h) or " ", header_cell_style)
                  for h in headers]]
         for row in rows[: config.DOC_MAX_ROWS]:
-            if not isinstance(row, (list, tuple)):
-                continue
-            cells = [_clean(v, config.DOC_MAX_TEXT) for v in row[:len(headers)]]
+            cells = [_clean(v, config.DOC_MAX_TEXT)[:200]
+                     for v in row[:len(headers)]]
             cells += [""] * (len(headers) - len(cells))
             data.append([Paragraph(escape(v) or " ", cell_style) for v in cells])
         if len(data) == 1:
             continue
-        pdf_table = Table(data, colWidths=[usable_width / len(headers)] * len(headers),
-                          repeatRows=1, hAlign="LEFT", splitByRow=1)
+        # 列宽按内容长度加权，避免长文本列被均分挤成竖排
+        weights = []
+        for j in range(len(headers)):
+            samples = [_disp_width(headers[j])]
+            samples += [_disp_width(r[j]) for r in rows if j < len(r)]
+            weights.append(max(max(samples), 5))
+        total = float(sum(weights))
+        col_widths = [usable_width * w / total for w in weights]
+        pdf_table = Table(data, colWidths=col_widths, repeatRows=1,
+                          hAlign="LEFT", splitByRow=1)
         pdf_table.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), accent_color),
             ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D8E2EA")),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("LEFTPADDING", (0, 0), (-1, -1), 6),
             ("RIGHTPADDING", (0, 0), (-1, -1), 6),
             ("TOPPADDING", (0, 0), (-1, -1), 6),
@@ -981,16 +1528,30 @@ def _gen_pdf(spec: dict, path: str):
         ]))
         story.extend([Spacer(1, 2 * mm), pdf_table, Spacer(1, 3 * mm)])
 
-    def draw_footer(canvas, document):
+    def draw_cover(canvas, document):
+        """封面：顶部色带 + 底部浅色带，不画页眉页码"""
         canvas.saveState()
-        canvas.setFont(font_name, 8)
-        canvas.setFillColor(gray_color)
-        canvas.drawString(left, 10 * mm, "凌零 · 桌面AI助手")
-        canvas.drawRightString(A4[0] - right, 10 * mm,
-                               f"第 {document.page} 页")
+        canvas.setFillColor(accent_color)
+        canvas.rect(0, A4[1] - 8 * mm, A4[0], 8 * mm, stroke=0, fill=1)
+        canvas.setFillColor(colors.HexColor("#F4F7FA"))
+        canvas.rect(0, 0, A4[0], 6 * mm, stroke=0, fill=1)
         canvas.restoreState()
 
-    doc.build(story, onFirstPage=draw_footer, onLaterPages=draw_footer)
+    def draw_page(canvas, document):
+        canvas.saveState()
+        canvas.setStrokeColor(colors.HexColor("#D8E2EA"))
+        canvas.setLineWidth(0.6)
+        canvas.line(left, A4[1] - 13 * mm, A4[0] - right, A4[1] - 13 * mm)
+        canvas.setFont(font_name, 8)
+        canvas.setFillColor(gray_color)
+        canvas.drawString(left, A4[1] - 11 * mm, title)
+        canvas.drawRightString(A4[0] - right, A4[1] - 11 * mm, "L-Agent")
+        canvas.line(left, 13 * mm, A4[0] - right, 13 * mm)
+        canvas.drawString(left, 9 * mm, "L-Agent · 自动生成")
+        canvas.drawRightString(A4[0] - right, 9 * mm, f"第 {document.page} 页")
+        canvas.restoreState()
+
+    doc.build(story, onFirstPage=draw_cover, onLaterPages=draw_page)
 
 
 # ------------------------------------------------------------
@@ -1004,9 +1565,23 @@ def _sheet_name(name, index: int) -> str:
     return clean.strip() or f"Sheet{index + 1}"
 
 
+def _disp_width(text) -> int:
+    """估算显示宽度：中文按 2、其它按 1（用于 Excel 列宽）"""
+    return sum(2 if ord(ch) > 0x2E80 else 1 for ch in str(text))
+
+
+def _cell_value(value):
+    """数字保留数值类型（Excel 才能求和排序），其它转安全文本"""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    return _clean(value, config.DOC_MAX_TEXT)
+
+
 def _gen_xlsx(spec: dict, path: str):
+    """Excel：可选标题行 + 主题色表头 + 细边框 + 斑马纹 + 自适应列宽 + 筛选"""
     from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
 
     sheets = spec.get("sheets")
     if isinstance(sheets, dict):
@@ -1015,37 +1590,87 @@ def _gen_xlsx(spec: dict, path: str):
         raise ValueError("缺少 sheets 内容")
     sheets = sheets[:10]
 
+    style = resolve_style(spec)
+    font_name = style.get("font") or "微软雅黑"
+    accent_rgb = (style.get("accent_color") or style.get("title_color")
+                  or _THEME)
+    title_rgb = style.get("title_color") or _DARK
+    accent_hex = _css_hex(accent_rgb).lstrip("#")
+
+    thin = Side(style="thin", color="D8E2EA")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    zebra = PatternFill("solid", fgColor="EEF4F9")
+    header_fill = PatternFill("solid", fgColor=accent_hex)
+    header_font = Font(name=font_name, bold=True, color="FFFFFF", size=11)
+    body_font = Font(name=font_name, size=10.5)
+    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    left = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
     wb = Workbook()
     wb.remove(wb.active)
-    header_font = Font(bold=True, color="FFFFFF")
-    header_rgb = (resolve_style(spec).get("accent_color")
-                  or resolve_style(spec).get("title_color") or _THEME)
-    header_fill = PatternFill("solid", fgColor=_css_hex(header_rgb).lstrip("#"))
     for idx, item in enumerate(sheets):
         if not isinstance(item, dict):
             continue
         ws = wb.create_sheet(_sheet_name(item.get("name"), idx))
         headers = _str_list(item.get("headers"))[:50]
+        ncols = max(len(headers), 1)
+        cursor = 1
+
+        # 可选标题行：只有模型给了 sheet.title 才占第一行
+        sheet_title = _clean(item.get("title"), 80)
+        if sheet_title:
+            ws.merge_cells(start_row=1, start_column=1, end_row=1,
+                           end_column=ncols)
+            cell = ws.cell(row=1, column=1, value=sheet_title)
+            cell.font = Font(name=font_name, bold=True, size=14,
+                             color=_css_hex(title_rgb).lstrip("#"))
+            cell.alignment = Alignment(horizontal="left", vertical="center")
+            ws.row_dimensions[1].height = 30
+            cursor = 2
+
         if headers:
-            ws.append(headers)
-            for cell in ws[1]:
+            for j, head in enumerate(headers, start=1):
+                cell = ws.cell(row=cursor, column=j, value=head)
                 cell.font = header_font
                 cell.fill = header_fill
+                cell.alignment = center
+                cell.border = border
+            ws.row_dimensions[cursor].height = 26
+
+        data_start = cursor + 1
         rows = item.get("rows")
-        if isinstance(rows, list):
-            for row in rows[: config.DOC_MAX_ROWS]:
-                if isinstance(row, (list, tuple)):
-                    ws.append([_clean(v, config.DOC_MAX_TEXT)
-                               for v in row[:len(headers) or 50]])
+        rows = [r for r in rows if isinstance(r, (list, tuple))] \
+            if isinstance(rows, list) else []
+        rows = rows[: config.DOC_MAX_ROWS]
+        for i, row in enumerate(rows):
+            for j in range(ncols):
+                value = _cell_value(row[j] if j < len(row) else "")
+                cell = ws.cell(row=data_start + i, column=j + 1, value=value)
+                cell.font = body_font
+                cell.border = border
+                cell.alignment = left
+                if i % 2 == 1:
+                    cell.fill = zebra
+
+        for j in range(1, ncols + 1):
+            samples = [headers[j - 1] if j <= len(headers) else ""]
+            samples += [r[j - 1] for r in rows
+                        if j - 1 < len(r)]
+            width = max([_disp_width(v) for v in samples] or [8])
+            ws.column_dimensions[get_column_letter(j)].width = \
+                min(max(width + 2, 9), 42)
+
         if headers:
-            for j, h in enumerate(headers, start=1):
-                width = max([len(str(h))] + [len(str(r[j - 1])) for r in rows
-                                             if isinstance(r, (list, tuple))
-                                             and j - 1 < len(r)][:200] or [8])
-                ws.column_dimensions[
-                    ws.cell(row=1, column=j).column_letter].width = \
-                    min(max(width * 1.8, 8), 40)
-            ws.freeze_panes = "A2"
+            ws.freeze_panes = ws.cell(row=data_start, column=1).coordinate
+            ws.auto_filter.ref = (
+                f"A{cursor}:{get_column_letter(ncols)}{data_start + len(rows)}")
+
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.print_title_rows = f"{cursor}:{cursor}"
+
     if not wb.sheetnames:
         raise ValueError("没有可用的工作表")
     wb.save(path)
@@ -1074,6 +1699,19 @@ td { border-bottom: 1px solid #e3ecf3; padding: 8px 10px; }
 tr:nth-child(even) td { background: #eef4f9; }
 footer { text-align: center; color: #8aa0b2; font-size: 13px;
          margin-top: 34px; }
+nav.toc { background: #fff; border-radius: 14px; padding: 20px 30px;
+          margin-top: 22px; box-shadow: 0 2px 10px rgba(15,43,70,.08); }
+nav.toc h3 { margin: 0 0 10px; font-size: 16px; color: #1B6B9A; }
+nav.toc ol { margin: 0; padding-left: 22px; color: #3a4a58; }
+nav.toc li { margin: 5px 0; font-size: 15px; }
+section p { margin: 9px 0; line-height: 1.8; font-size: 15px;
+            text-indent: 2em; text-align: justify; }
+section ul { margin: 8px 0; padding-left: 24px; }
+@media print {
+  body { background: #fff; }
+  section, nav.toc { box-shadow: none; border: 1px solid #e3ecf3;
+                     break-inside: avoid; }
+}
 """
 
 
@@ -1088,8 +1726,13 @@ def _gen_html(spec: dict, path: str):
         raise ValueError("html 需要 sections 内容")
     sections = sections[: config.DOC_MAX_SLIDES]
 
-    # 用户样式 -> CSS 覆盖块（标题色/强调色/字号/行距/字体）
+    # 用户样式 + 模型设计参数 -> CSS 覆盖块
     style = resolve_style(spec)
+    design = resolve_design(spec)
+    if not style.get("accent_color") and design.get("theme"):
+        style["accent_color"] = design["theme"]
+    if not style.get("font") and design.get("font"):
+        style["font"] = design["font"]
     css = _HTML_CSS
     if style:
         rules = []
@@ -1115,8 +1758,16 @@ def _gen_html(spec: dict, path: str):
            _html.escape(title), "</title><style>", css,
            "</style></head><body>",
            "<header><h1>", _html.escape(title), "</h1>",
-           f"<p>{_html.escape(subtitle or '凌零 · 桌面AI助手 出品')}</p></header>",
+           f"<p>{_html.escape(subtitle or 'L-Agent · 自动生成')}</p></header>",
            "<div class=\"wrap\">"]
+
+    headings = [_clean(s.get("heading"), 100) for s in sections
+                if isinstance(s, dict)]
+    headings = [h for h in headings if h]
+    if len(headings) >= 2:
+        out.append("<nav class=\"toc\"><h3>目录</h3><ol>")
+        out += [f"<li>{_html.escape(h)}</li>" for h in headings]
+        out.append("</ol></nav>")
 
     def _table_html(tb) -> str:
         if not isinstance(tb, dict):
@@ -1143,17 +1794,28 @@ def _gen_html(spec: dict, path: str):
         if not isinstance(sec, dict):
             continue
         heading = _clean(sec.get("heading"), 100)
-        paras = _str_list(sec.get("paragraphs"), config.DOC_MAX_TEXT)
+        paras = _section_paragraphs(sec)
         if not heading and not paras:
             continue
         out.append("<section>")
         if heading:
             out.append(f"<h2>{_html.escape(heading)}</h2>")
-        for p in paras:
-            out.append(f"<li>{_html.escape(p)}</li>")
-        out.append(_table_html(sec.get("table")))
+        bullets, paragraphs = [], []
+        for text in paras:
+            body = text.lstrip()
+            if body[:2] in ("- ", "· ", "• "):
+                bullets.append(body[2:])
+            else:
+                paragraphs.append(text)
+        for text in paragraphs:
+            out.append(f"<p>{_html.escape(text)}</p>")
+        if bullets:
+            out.append("<ul>")
+            out += [f"<li>{_html.escape(b)}</li>" for b in bullets]
+            out.append("</ul>")
+        out.append(_table_html(sec.get("table") or _derived_table(sec)))
         out.append("</section>")
-    out.append("</div><footer>凌零 · 桌面AI助手 为你生成</footer></body></html>")
+    out.append("</div><footer>L-Agent · 自动生成 为你生成</footer></body></html>")
 
     if len(out) <= 8:                     # 只有头尾，没有任何实际章节
         raise ValueError("html 章节内容为空")

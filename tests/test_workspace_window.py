@@ -1064,3 +1064,38 @@ def test_llm_preference_extraction_counts_turns_and_skips_when_busy(
         fw._maybe_llm_preferences()
     assert fw._pref_turn_seq == 3
     assert fw._pref_llm_busy is True       # 没有被第二次启动顶掉
+
+
+def test_thinking_bubble_shows_and_hides(fw_and_window):
+    """等待回复时对话流里要有「正在思考」占位气泡，且不会叠加。"""
+    _fw, w, _path = fw_and_window
+    w.switch_page(0)
+    baseline = w._chat_layout.count()
+    assert w._thinking_row is None
+
+    w._show_thinking()
+    assert w._thinking_row is not None
+    assert w._thinking_label.text().startswith("正在思考")
+    assert w._chat_layout.count() == baseline + 1
+
+    w._show_thinking()                     # 重复调用不叠加
+    assert w._chat_layout.count() == baseline + 1
+
+    w._hide_thinking()
+    assert w._thinking_row is None
+    assert w._chat_layout.count() == baseline
+
+
+def test_refresh_keeps_thinking_bubble_until_reply_arrives(fw_and_window):
+    """等待期间刷新（切页等）占位要还在；回复落进历史后一起收掉。"""
+    fw, w, _path = fw_and_window
+    w.switch_page(0)
+    w._awaiting_reply = True
+    w._refresh_chat()
+    assert w._thinking_row is not None
+
+    fw.memory.history.append({"role": "assistant", "content": "好的",
+                              "ts": 0, "meta": {}})
+    w._refresh_chat()
+    assert w._thinking_row is None
+    assert w._awaiting_reply is False

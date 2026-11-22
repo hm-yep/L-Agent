@@ -252,6 +252,11 @@ class WorkspaceWindow(QMainWindow):
         self._attached_files = []
         # 指令发出到回复落进历史之间：底栏常亮「正在思考」
         self._awaiting_reply = False
+        # 对话流里的「正在思考」占位气泡（回复到达或超时后移除）
+        self._thinking_row = None
+        self._thinking_label = None
+        self._thinking_timer = None
+        self._thinking_dots = 0
 
         self._build_menu()
         self._build_ui()
@@ -885,6 +890,7 @@ class WorkspaceWindow(QMainWindow):
         self._feedback.setText("凌零正在思考…（长回答可能需要几十秒）")
         self._feedback.setProperty("role", "good")
         _repolish(self._feedback)
+        self._show_thinking()
         QTimer.singleShot(180000, self._clear_awaiting)
 
     def _clear_awaiting(self):
@@ -892,8 +898,62 @@ class WorkspaceWindow(QMainWindow):
         if not self._awaiting_reply:
             return
         self._awaiting_reply = False
+        self._hide_thinking()
         self._notify("还没等到回复，可能是网络或模型超时，可再试一次",
                      ok=False)
+
+    def _show_thinking(self):
+        """在对话流末尾挂一个「正在思考」占位气泡，三点循环。
+
+        回复落进历史后由 _refresh_chat 清掉，超时由 _clear_awaiting 清掉。
+        """
+        if getattr(self, "_thinking_row", None) is not None:
+            return
+        row = QWidget()
+        col = QVBoxLayout(row)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(2)
+        meta = QLabel("凌零")
+        meta.setObjectName("bubbleMeta")
+        label = QLabel("正在思考")
+        label.setObjectName("bubbleThinking")
+        label.setTextFormat(Qt.PlainText)
+        label.setMinimumWidth(110)
+        col.addWidget(meta, 0, Qt.AlignLeft)
+        col.addWidget(label, 0, Qt.AlignLeft)
+        self._chat_layout.insertWidget(self._chat_layout.count() - 1, row)
+        self._thinking_row = row
+        self._thinking_label = label
+        self._thinking_dots = 0
+        timer = QTimer(self)
+        timer.timeout.connect(self._tick_thinking)
+        timer.start(420)
+        self._thinking_timer = timer
+        QTimer.singleShot(0, self._scroll_chat_to_bottom)
+
+    def _tick_thinking(self):
+        """三点循环：正在思考 / · / ·· / ···"""
+        self._thinking_dots = (self._thinking_dots + 1) % 4
+        label = getattr(self, "_thinking_label", None)
+        if label is None:
+            return
+        dots = "·" * self._thinking_dots
+        label.setText("正在思考" + (" " + dots if dots else ""))
+
+    def _hide_thinking(self):
+        """移除占位气泡并停掉动画（重复调用安全）"""
+        timer = getattr(self, "_thinking_timer", None)
+        if timer is not None:
+            timer.stop()
+            timer.deleteLater()
+        self._thinking_timer = None
+        row = getattr(self, "_thinking_row", None)
+        if row is not None:
+            row.hide()
+            row.setParent(None)
+            row.deleteLater()
+        self._thinking_row = None
+        self._thinking_label = None
 
     def _pick_file(self):
         """弹系统文件框，把选中文件加入附件区（不自动发送）。"""
@@ -958,7 +1018,9 @@ class WorkspaceWindow(QMainWindow):
             feedback = getattr(self, "_feedback", None)
             if feedback is not None:
                 feedback.clear()
+            self._hide_thinking()
         # 清空旧气泡（保留末尾的 stretch 弹簧）
+        self._hide_thinking()
         while self._chat_layout.count() > 1:
             item = self._chat_layout.takeAt(0)
             w = item.widget()
@@ -991,6 +1053,9 @@ class WorkspaceWindow(QMainWindow):
         log = self._read_log()
         if log:
             self._insert_evidence_card(log[-1])
+        # 仍在等待回复（例如等待期间切页刷新）：重新挂上思考气泡
+        if self._awaiting_reply:
+            self._show_thinking()
         # 滚动到底部
         QTimer.singleShot(0, self._scroll_chat_to_bottom)
 
