@@ -175,7 +175,7 @@ python tools/eval_lora.py --data finetune/data/holdout.jsonl     # 未参与训�
 uvicorn api.server:app --host 127.0.0.1 --port 8000
 ```
 
-浏览器打开 `http://127.0.0.1:8000/` 即为网页调试台；Windows 下也可双击 `启动助手.bat` / `启动API服务.bat`。API 相关环境变量：
+浏览器打开 `http://127.0.0.1:8000/` 即为网页调试台；Windows 下双击 `release/凌零桌面AI助手.exe` 启动桌面助手，命令行加 `--api` 同时启动 API 服务，详见 [exe 使用说明](docs/EXE_USAGE.md)。API 相关环境变量：
 
 - `LINGLING_API_TOKEN`：访问令牌，未配置时只接受本机回环请求；
 - `LINGLING_API_ORIGINS`：CORS 白名单；
