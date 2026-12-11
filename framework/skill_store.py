@@ -340,6 +340,56 @@ class SkillStore:
         logger.info(f"[Skill] 学会技能: {name} ({len(item['steps'])} 步)")
         return item, ""
 
+    def add_draft(self, name: str, steps, source: str = "") -> tuple:
+        """把外部归纳出的草稿存成技能 → (技能, 失败原因)。
+
+        与 add() 的分工：add() 是从「刚跑完的真实动作」里抽槽；这条是从
+        文件/文件夹内容让模型归纳流程。仍然只收 SKILL_SAFE 里的动作，
+        重放照旧零模型调用，红线不变。
+        """
+        clean = []
+        for s in (steps or []):
+            if not isinstance(s, dict):
+                continue
+            act = s.get("action")
+            if act in THEATRE or act not in SKILL_SAFE:
+                continue
+            clean.append(dict(s))
+        if not clean:
+            return None, "归纳出的步骤里没有可安全重放的动作"
+        if len(clean) < config.SKILL_MIN_STEPS:
+            return None, "只归纳出一步，不值得存成技能"
+        if len(clean) > config.SKILL_MAX_STEPS:
+            return None, f"归纳出 {len(clean)} 步，太杂了"
+        slots = []
+        for s in clean:
+            for value in s.values():
+                if isinstance(value, str) and value.startswith("{") \
+                        and value.endswith("}"):
+                    slot = value[1:-1].strip()
+                    if slot and slot not in slots:
+                        slots.append(slot)
+        if len(slots) > config.SKILL_SLOT_MAX:
+            return None, f"要现填 {len(slots)} 个参数，流程不够固定"
+        sig = signature({"steps": clean})
+        if any(signature(s) == sig for s in self.items):
+            return None, "这条我已经会了，不用再存一遍"
+        name = (name or "").strip()[:config.SKILL_NAME_MAX] or label(clean)
+        base, i = name, 2
+        while any(s["name"] == name for s in self.items):
+            name = f"{base}{i}"
+            i += 1
+            if i > len(self.items) + 2:
+                return None, "重名太多，先删几条"
+        item = {"name": name, "slots": slots, "steps": clean, "values": {},
+                "created": time.time(), "used": 0, "source": source or ""}
+        self.items.append(item)
+        if len(self.items) > config.MAX_SKILLS:
+            self.items = self.items[-config.MAX_SKILLS:]
+        self.save()
+        logger.info(f"[Skill] 从资料学会技能: {name} ({len(item['steps'])} 步)")
+        return item, ""
+
     def get(self, name: str):
         """按名字找技能（整名命中优先，否则取最长能被包含的那个，避免「查」命中一堆）。"""
         name = (name or "").strip()

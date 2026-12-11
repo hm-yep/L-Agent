@@ -387,7 +387,8 @@ class PetWindow(QWidget):
         if not self._workspace_mode and not self.isVisible():
             self.show()
         plan_card = getattr(self.fw, "plan_card", None)
-        if plan_card is not None and self._plan_card_was_visible:
+        if (plan_card is not None and self._plan_card_was_visible
+                and not self._workspace_mode):
             plan_card.show()
         if self._workspace_was_visible and self.workspace is not None:
             self.workspace.show()

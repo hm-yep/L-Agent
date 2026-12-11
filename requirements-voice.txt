@@ -1,7 +1,12 @@
-# 可选：语音输入（API 的 /voice 与 /voice/chat，桌面版暂无语音入口）
+# 可选：语音输入（桌面工作台输入框旁的麦克风按钮 + API 的 /voice 与 /voice/chat）
 #   pip install -r requirements-voice.txt
-# faster-whisper 首次转写会下载模型权重。
+# faster-whisper 首次转写会下载模型权重；国内直连 Hub 会超时，
+# framework/voice_input.py 已默认切到 HF_ENDPOINT=https://hf-mirror.com
 -r requirements-api.txt
 
+pyaudio>=0.2.14
 faster-whisper>=1.0,<2.0
 av>=10.0,<14.0
+
+# Python 3.13 的 PyAudio 轮子在国内镜像上常常还没同步，装不上时改用官方源：
+#   pip install --index-url https://pypi.org/simple --only-binary=:all: -r requirements-voice.txt

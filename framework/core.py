@@ -22,7 +22,7 @@ import threading
 import time
 
 from framework import config, recovery
-from framework import effect_journal, skill_store
+from framework import effect_journal, skill_learn, skill_store
 from framework.action_parser import parse_actions
 from framework.ai_engine import AIWorker
 from framework.grant_service import (DECISION_DENY, DECISION_FILE,
@@ -248,6 +248,9 @@ class Framework(QObject):
     # 授权：桌面浮层卡片与网页确认条共用这一个入口（ADR 0007）
     grant_requested = pyqtSignal(dict)          # 要用户点头 {gid,path,name,dir,...}
     grant_resolved = pyqtSignal(str, str)       # 答完了 (gid, decision)
+    step_changed = pyqtSignal(str, str)         # 处理阶段 (阶段名, 详情)，供工作台逐步展示
+    plan_requested = pyqtSignal(list)           # 工作台模式下改在对话流里确认计划
+    skill_draft_ready = pyqtSignal(dict)        # 从资料归纳出技能草案，等用户确认
 
     @classmethod
     def instance(cls):
@@ -970,6 +973,7 @@ class Framework(QObject):
         # 只记录长度便于排查"这一轮有没有进来"，内容留在内存与聊天面板里。
         logger.info(f"[Framework] 用户输入: <{len(text)} 字，内容不落盘>")
         self._begin_turn(text)
+        self._emit_step("理解需求", "正在分析你的指令")
         self._learn_preferences(text)   # 不用用户说「记住」，自己发现偏好
         self._reference_notes = []      # 新话题：清空上一话题的检索资料
         self._search_quality_retried = False   # 新话题：质量纠正次数清零
@@ -977,12 +981,28 @@ class Framework(QObject):
         self.memory.add("user", text)
         self.history_changed.emit()
         self.set_pose("think")
+        self._emit_step("规划动作", "模型正在生成动作序列")
 
         # 启动 AI 线程（长期记忆一并注入，AI 回答时可自然运用）
         self._start_ai_worker(
             ai_message,
             facts=self.memory.get_facts_text(),
             notes=self._notes_text(), skills=self.skills.catalog_text())
+
+    def _emit_step(self, stage: str, detail: str = ""):
+        """向工作台推送当前处理阶段，让用户看到 Agent 一步步在做什么。"""
+        steps = getattr(self, "_turn_steps", None)
+        if steps is None:
+            steps = self._turn_steps = []
+        if steps and steps[-1].get("stage") == stage and steps[-1].get("detail") == detail:
+            # 连续重复的阶段只保留一条，避免多轮计划把过程卡撑爆
+            steps[-1]["count"] = steps[-1].get("count", 1) + 1
+        else:
+            steps.append({"stage": stage, "detail": detail, "count": 1})
+        try:
+            self.step_changed.emit(stage, detail)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_ai_finished(self, actions: list):
         """AI 返回动作序列（整体兜底：处理出错只结束本轮，绝不闪退）"""
@@ -1020,6 +1040,7 @@ class Framework(QObject):
             a.get("action") not in ("show_bubble", "think", "idle")
             for a in actions)
         self._action_queue = actions
+        self._emit_step("解析动作", f"得到 {len(actions)} 个动作")
         self.history_changed.emit()      # AI 回复后刷新历史记录
         self._busy = True
         self._run_next_action()
@@ -1030,6 +1051,16 @@ class Framework(QObject):
 
     # 这些是"说话/表演"类动作，不算计划进度（只有工具动作才打勾）
     _NO_PROGRESS_ACTIONS = {"show_bubble", "think", "idle", "jump"}
+
+    # 执行阶段的中文名：工作台展示处理过程时用，未收录的回落成动作名
+    _STEP_LABELS = {
+        "create_doc": "生成文档", "search_app": "查找应用", "open_app": "打开应用",
+        "web_search": "联网搜索", "read_file": "读取文件", "write_file": "写入文件",
+        "screenshot": "截取屏幕", "screen_locate": "定位屏幕控件",
+        "see_screen": "识别屏幕内容", "set_remind": "设置提醒",
+        "add_todo": "添加待办", "show_plan": "生成任务计划",
+        "save_skill": "保存技能", "undo_last": "撤销上一步",
+    }
 
     def _dedupe_reminds(self, actions: list) -> list:
         out, seen = [], set()
@@ -1237,12 +1268,15 @@ class Framework(QObject):
                 if self._turn_images:
                     meta["images"] = list(self._turn_images)
                     self._turn_images = []
+                if self._turn_steps:
+                    meta["steps"] = list(self._turn_steps)
                 provider = PROVIDER_LABELS.get(self._turn_provider, "")
                 if provider:
                     meta["provider"] = provider
                 self.memory.add("assistant", " ".join(self._reply_parts),
                                 meta=meta or None)
                 self._reply_parts = []
+                self._emit_step("整理回复", "已写入对话记录")
                 self.history_changed.emit()
             # 工作流启动请求：本轮收尾后作为新任务开跑（不与进行中的计划交叉）
             if self._workflow_start and (
@@ -1354,6 +1388,8 @@ class Framework(QObject):
     def _execute_action(self, action: dict):
         """分发执行单个动作（由 _run_next_action 的异常兜底包裹）"""
         name = action["action"]
+        if name not in ("show_bubble", "think", "idle", "jump", "move_to"):
+            self._emit_step("执行动作", self._STEP_LABELS.get(name, name))
 
         if name == "show_bubble":
             self.show_bubble(action["text"])
@@ -1534,6 +1570,7 @@ class Framework(QObject):
         self._reply_parts = []
         self._turn_actions = []
         self._turn_images = []
+        self._turn_steps = []         # 本轮处理过程，随回复一起进历史供回看
         self._turn_provider = ""      # 本轮回复出自谁（本地/云端/离线），新轮清零
         self._effects_spoken = False
         # 上一轮的"这个动作已收尾"标记不能带进新一轮：快路径不经过动作队列，
@@ -1801,6 +1838,54 @@ class Framework(QObject):
         self.show_card("我学会的技能", "\n".join(lines),
                        f"共 {len(items)} 条，用过 {used} 次",
                        icon="sparkle")
+
+    # ============================================================
+    # 从文件 / 文件夹学习技能
+    # ============================================================
+    def request_skill_learn(self, path: str):
+        """读一份文件或文件夹，归纳成技能草案（异步，完成后发 skill_draft_ready）。
+
+        学习阶段允许调一次模型；真正重放时仍然零模型调用（ADR 0002）。
+        """
+        if not path or not os.path.exists(path):
+            self.set_emotion("sweat")
+            self.show_bubble("这个路径不存在，换一个再试。")
+            return
+        if getattr(self, "_skill_learn_worker", None) is not None:
+            self.show_bubble("上一条还在归纳，稍等一下。")
+            return
+        self.set_emotion("think")
+        self.show_bubble("我先读一遍这份资料，读懂了归纳成技能给你确认。")
+        worker = skill_learn.SkillLearnWorker(path, self)
+        self._skill_learn_worker = worker
+
+        def _finish(ok: bool, why: str, draft):
+            self._skill_learn_worker = None
+            if not ok:
+                self.set_emotion("sweat")
+                self.show_bubble(why)
+                return
+            self.skill_draft_ready.emit(draft)
+
+        worker.done.connect(_finish)
+        worker.start()
+
+    def commit_skill_draft(self, draft: dict) -> tuple:
+        """用户在界面上点了确认 → 真正入库 → (技能, 失败原因)。"""
+        item, why = self.skills.add_draft(
+            (draft or {}).get("name", ""),
+            (draft or {}).get("steps") or [],
+            source=(draft or {}).get("reason", ""))
+        if item:
+            self.set_emotion("happy")
+            self.tasks.log_work("skill", f"从资料学会技能：{item['name']}")
+            self.show_bubble(f"学会了：「{item['name']}」"
+                             f"（{len(item['steps'])} 步）。"
+                             "下次直接说名字就能重放。")
+        else:
+            self.set_emotion("sweat")
+            self.show_bubble(f"这个存不成技能：{why}")
+        return item, why
 
     # ============================================================
     # 搜索应用动作
@@ -2209,6 +2294,10 @@ class Framework(QObject):
         if not preset:
             from framework.doc_generator import resolve_location
             location_dir = resolve_location(action.get("location"))
+            if not location_dir:
+                # 未指定位置时默认落桌面：桌宠形态下另存对话框可能被遮住，
+                # 用户会以为任务卡死（生成完却什么都没发生）
+                location_dir = resolve_location("desktop")
         if preset:
             path = preset
         elif location_dir:
@@ -2637,10 +2726,15 @@ class Framework(QObject):
         self._plan_pending_queue = list(self._action_queue)
         self._action_queue = []
         self.set_emotion("exclaim")
-        px, py = self._pet_pos()
-        self._ensure_plan_card().popup(steps, px, py)
+        if self._in_workspace():
+            # 工作台模式下不弹桌宠计划卡：独立的浮窗会压在工作台上，
+            # 看起来像桌宠被搬进了工作台。改在对话流里就地确认。
+            self.plan_requested.emit(list(steps))
+        else:
+            px, py = self._pet_pos()
+            self._ensure_plan_card().popup(steps, px, py)
         self.show_bubble(
-            f"计划拟好了，共 {len(steps)} 步。没问题就点卡片上的"
+            f"计划拟好了，共 {len(steps)} 步。没问题就点"
             f"「开始执行」；要调整直接说。")
         self._reply_parts.append(f"（已给出 {len(steps)} 步计划，等用户确认）")
         # 本轮到此收尾：等用户确认后再继续（确认后恢复暂存的后续动作）
@@ -2650,6 +2744,10 @@ class Framework(QObject):
             self.history_changed.emit()
         self._busy = False
         self.set_pose("idle")
+
+    def _in_workspace(self) -> bool:
+        """当前是否在工作台里操作（工作台模式下不弹桌宠的独立浮窗）"""
+        return bool(getattr(self.pet, "_workspace_mode", False))
 
     # ---- 计划卡（懒加载 ui/plan_card.PlanCard）----
     def _ensure_plan_card(self):

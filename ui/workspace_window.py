@@ -30,7 +30,8 @@ import time
 from pathlib import Path
 
 from PyQt5.QtCore import (
-    Qt, QObject, QSettings, QRect, QSize, QTimer, QUrl, pyqtSignal, pyqtSlot)
+    Qt, QObject, QSettings, QRect, QSize, QThread, QTimer, QUrl, pyqtSignal,
+    pyqtSlot)
 from PyQt5.QtGui import (
     QDesktopServices, QFontMetrics, QPixmap, QTextDocument)
 
@@ -39,9 +40,10 @@ from . import theme
 from PyQt5.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QDialog, QFileDialog, QFrame,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QMenuBar, QMessageBox, QPushButton,
+    QListWidgetItem, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QStatusBar,
-    QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
+    QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout,
+    QWidget,
 )
 
 from framework import config
@@ -121,6 +123,7 @@ PAGE_DEFS = [
     ("chat", "对话", "在这里直接吩咐凌零；回复与桌宠气泡同步"),
     ("prefs", "我的偏好", "聊着聊着自动记下的喜好，改主意会覆盖旧值"),
     ("rules", "学到的规则", "使用中遇到的问题归纳出的调整，连续失效会自动停用"),
+    ("skills", "我的技能", "从文件或文件夹归纳出的可重放流程；重放时不再问模型"),
     ("trace", "执行轨迹", "每轮的状态哈希链、动作与失败；可生成时间线"),
     ("deliveries", "我的交付", "生成过的文档与图表，双击打开"),
     ("grants", "本机访问", "本次会话放开了哪些路径、读过什么；可一键全部撤销"),
@@ -129,8 +132,8 @@ PAGE_DEFS = [
 ]
 
 # 导航项使用矢量线框图标名（见 ui/icons.py），不再用廉价的系统 emoji 字符
-_PAGE_ICONS = ["chat", "prefs", "rules", "trace", "deliveries", "shield",
-               "globe", "about"]
+_PAGE_ICONS = ["chat", "prefs", "rules", "sparkle", "trace", "deliveries",
+               "shield", "globe", "about"]
 
 # 不进左侧导航的页面：页面本身还在（栈里仍占位），只是不给它按钮。
 # 执行轨迹是工程面板——状态哈希链、token、耗时、失败率，排障和面试讲故事时有用，
@@ -209,6 +212,115 @@ def _repolish(widget):
     st.polish(widget)
 
 
+class _StepCard(QWidget):
+    """折叠的思考过程卡片：标题可点开/收起，默认展开。"""
+
+    def __init__(self, steps, parent=None):
+        super().__init__(parent)
+        self.setObjectName("stepCard")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setFixedWidth(520)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 10, 14, 12)
+        layout.setSpacing(6)
+
+        self._toggle = QPushButton("▾  思考过程")
+        self._toggle.setObjectName("stepToggle")
+        self._toggle.setCheckable(True)
+        self._toggle.setChecked(True)
+        self._toggle.setCursor(Qt.PointingHandCursor)
+        layout.addWidget(self._toggle, 0, Qt.AlignLeft)
+
+        self._body = QWidget()
+        body = QVBoxLayout(self._body)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(3)
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            stage = str(step.get("stage") or "").strip()
+            detail = str(step.get("detail") or "").strip()
+            if not stage:
+                continue
+            text = stage + (" · " + detail if detail else "")
+            count = int(step.get("count") or 1)
+            if count > 1:
+                text += f"  ×{count}"
+            label = QLabel("✓  " + text)
+            label.setObjectName("agentStep")
+            label.setTextFormat(Qt.PlainText)
+            label.setWordWrap(True)
+            body.addWidget(label)
+        layout.addWidget(self._body)
+        self._toggle.toggled.connect(self._on_toggle)
+
+    def _on_toggle(self, checked: bool):
+        self._body.setVisible(checked)
+        self._toggle.setText("▾  思考过程" if checked else "▸  思考过程")
+
+
+class _PlanAskCard(QWidget):
+    """工作台内的计划确认卡：列出步骤，就地开始/取消。"""
+
+    def __init__(self, steps, on_confirm, on_cancel, parent=None):
+        super().__init__(parent)
+        self.setObjectName("planCard")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 10, 14, 12)
+        layout.setSpacing(6)
+
+        title = QLabel("任务计划（待确认）")
+        title.setObjectName("planCardTitle")
+        layout.addWidget(title)
+
+        for index, step in enumerate(list(steps)[:12], start=1):
+            row = QLabel(f"{index}. {step}")
+            row.setObjectName("planCardStep")
+            row.setTextFormat(Qt.PlainText)
+            row.setWordWrap(True)
+            layout.addWidget(row)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        start = QPushButton("开始执行")
+        start.setObjectName("planStart")
+        start.setCursor(Qt.PointingHandCursor)
+        cancel = QPushButton("取消")
+        cancel.setObjectName("planCancel")
+        cancel.setCursor(Qt.PointingHandCursor)
+        buttons.addWidget(start)
+        buttons.addWidget(cancel)
+        buttons.addStretch()
+        layout.addLayout(buttons)
+
+        start.clicked.connect(on_confirm)
+        cancel.clicked.connect(on_cancel)
+
+
+class _VoiceTranscribeWorker(QThread):
+    """把一段 WAV 交给 framework.voice_input 转写，不阻塞界面。
+
+    识别在独立子进程里跑（见 framework/voice_input.py 顶部注释），
+    这里只是等结果；失败把原因原样带回界面提示。
+    """
+
+    done = pyqtSignal(str, str)   # (识别文本, 失败原因)
+
+    def __init__(self, wav: bytes, parent=None):
+        super().__init__(parent)
+        self._wav = wav
+
+    def run(self):
+        try:
+            from framework import voice_input
+            text = voice_input.transcribe_bytes(
+                self._wav, suffix=".wav", language="zh")
+            self.done.emit(text or "", "")
+        except Exception as e:  # noqa: BLE001 失败要在界面上说清楚
+            self.done.emit("", str(e)[:400])
+
+
 class WorkspaceWindow(QMainWindow):
     """可最大化的主工作台。关闭 = 隐藏，程序继续留在托盘。"""
 
@@ -257,6 +369,26 @@ class WorkspaceWindow(QMainWindow):
         self._thinking_label = None
         self._thinking_timer = None
         self._thinking_dots = 0
+        self._thinking_steps_box = None
+        self._turn_steps = []
+        self._pending_plan_steps = None
+
+        # 拖窗口/最大化时 resizeEvent 会连续触发几十次，每次都重排全部气泡
+        # 实测 25ms/次（60 条历史），拖起来就是一顿一顿的。这里改成防抖：
+        # 等尺寸稳定 80ms 再排一次。
+        self._refit_timer = QTimer(self)
+        self._refit_timer.setSingleShot(True)
+        self._refit_timer.setInterval(80)
+        self._refit_timer.timeout.connect(self._refit_bubbles)
+        self._refit_width = 0
+
+        # 对话流增量渲染：记住每条消息渲染出来的控件，只有「尾部追加」或
+        # 「前面滚出去几条」时才增删差分。否则每来一条消息就把 60 个气泡
+        # 全部销毁重建，实测 120ms/次，正好卡在模型刚回复完的那一刻。
+        self._msg_entries = []
+        self._rendered_day = None
+        self._evidence_row = None
+        self._plan_card_row = None
 
         self._build_menu()
         self._build_ui()
@@ -268,6 +400,13 @@ class WorkspaceWindow(QMainWindow):
         self._status_timer = QTimer(self)
         self._status_timer.setInterval(4000)
         self._status_timer.timeout.connect(self._refresh_status)
+        # 框架推送处理阶段：在「正在思考」气泡里逐步展示
+        if hasattr(self.fw, "step_changed"):
+            self.fw.step_changed.connect(self._on_agent_step)
+        if hasattr(self.fw, "plan_requested"):
+            self.fw.plan_requested.connect(self._on_plan_requested)
+        if hasattr(self.fw, "skill_draft_ready"):
+            self.fw.skill_draft_ready.connect(self._on_skill_draft)
         self._status_timer.start()
 
     # ------------------------------------------------------------
@@ -650,6 +789,40 @@ class WorkspaceWindow(QMainWindow):
         self._chat_input.setFixedHeight(theme.DIM["composer_h"])
         cv.addWidget(self._chat_input, 1)
 
+        # 「模型切换」：聊天时随手换，不必再开设置窗口
+        self._model_switch = QToolButton()
+        self._model_switch.setObjectName("modelSwitch")
+        self._model_switch.setText(self._model_label(config.DEEPSEEK_MODEL))
+        self._model_switch.setFocusPolicy(Qt.NoFocus)   # 不抢输入框的焦点
+        self._model_switch.setToolTip(
+            "切换对话模型，选中后立即生效并写入本机配置：\n"
+            "  deepseek-chat      通用对话\n"
+            "  deepseek-reasoner  深度推理\n"
+            "  deepseek-coder     代码专项")
+        menu = QMenu(self._model_switch)
+        for name in config.DEEPSEEK_MODELS:
+            act = menu.addAction(name)
+            act.triggered.connect(
+                lambda _checked=False, model=name: self._on_model_changed(model))
+        self._model_switch.setMenu(menu)
+        self._model_switch.setPopupMode(QToolButton.InstantPopup)
+        cv.addWidget(self._model_switch, 0, Qt.AlignVCenter)
+
+        # 「语音输入」：点一下开始录音，再点一下结束并转成文字填进输入框
+        self._recorder = None
+        self._voice_worker = None
+        mic = QPushButton()
+        mic.setObjectName("voiceMic")
+        mic.setIcon(icon("mic", theme.T("TEXT2", self._theme), 16))
+        mic.setIconSize(QSize(16, 16))
+        mic.setFixedSize(30, 30)
+        mic.setCursor(Qt.PointingHandCursor)
+        mic.setToolTip("语音输入：点一下开始录音，再点一下结束并转成文字")
+        mic.clicked.connect(self._toggle_voice)
+        self._icon_buttons[mic] = ("mic", "muted")
+        self._voice_btn = mic
+        cv.addWidget(mic, 0, Qt.AlignVCenter)
+
         # 圆形发送按钮（右下角圆形向上箭头）
         send = QPushButton()
         send.setObjectName("sendRound")
@@ -856,6 +1029,8 @@ class WorkspaceWindow(QMainWindow):
         return page, self._refresh_chat
 
     def _send(self):
+        # 设置窗口里改过模型的话，发下一条之前把下拉框对齐到真实生效值
+        self._sync_model_combo()
         text = self._chat_input.text().strip()
 
         # 没文字也没附件，不发送
@@ -874,10 +1049,107 @@ class WorkspaceWindow(QMainWindow):
             self._clear_attachments()
 
         self._chat_input.clear()
+        self._turn_steps = []
         self.fw.send_command(text)
         self.switch_page(0)
         self._refresh_chat()
         self._await_reply()
+
+    # ---------------- 模型切换 ----------------
+    @staticmethod
+    def _model_label(name: str) -> str:
+        """把 deepseek-reasoner 缩成 reasoner，聊天栏里只占一小块。"""
+        short = (name or "").strip()
+        if short.startswith("deepseek-"):
+            short = short[len("deepseek-"):]
+        return f"{short or '模型'} ▾"
+
+    def _on_model_changed(self, name):
+        """菜单里选中某个模型后提交；失败要回滚到真实生效值。"""
+        name = (name or "").strip()
+        if not name or name == config.DEEPSEEK_MODEL:
+            self._sync_model_combo()
+            return
+        try:
+            self.fw.set_ai_config(model=name)
+        except Exception as e:  # noqa: BLE001 配置写入失败要能看见
+            self._notify(f"切换模型失败：{e}", ok=False)
+            self._sync_model_combo()
+            return
+        self._model_switch.setText(self._model_label(name))
+        self._notify(f"已切换到 {name}，下一句话就用它")
+
+    def _sync_model_combo(self):
+        """设置窗口里改过模型后，把聊天栏这块对齐到真实生效值。"""
+        want = self._model_label(config.DEEPSEEK_MODEL)
+        if self._model_switch.text() != want:
+            self._model_switch.setText(want)
+
+    # ---------------- 语音输入 ----------------
+    def _toggle_voice(self):
+        """麦克风按钮：第一次点开始录音，第二次点结束并转写。"""
+        from framework import voice_recorder
+
+        worker = getattr(self, "_voice_worker", None)
+        if worker is not None and worker.isRunning():
+            self._notify("上一段还在识别，稍等一下", ok=False)
+            return
+
+        if self._recorder is None:
+            rec = voice_recorder.Recorder()
+            try:
+                rec.start()
+            except Exception as e:  # noqa: BLE001 缺依赖/没设备都要提示
+                self._notify(str(e), ok=False)
+                return
+            self._recorder = rec
+            self._voice_btn.setProperty("recording", "true")
+            _repolish(self._voice_btn)
+            self._voice_btn.setToolTip("正在录音，再点一次结束")
+            self._notify("开始录音，再点一次结束（最长 60 秒）")
+            QTimer.singleShot(60000, self._auto_stop_voice)
+            return
+
+        rec = self._recorder
+        self._recorder = None
+        self._voice_btn.setProperty("recording", "false")
+        _repolish(self._voice_btn)
+        self._voice_btn.setToolTip(
+            "语音输入：点一下开始录音，再点一下结束并转成文字")
+        try:
+            wav = rec.stop()
+        except Exception as e:  # noqa: BLE001
+            self._notify(f"录音失败：{e}", ok=False)
+            return
+        if len(wav) < 16000:                      # 不到半秒，基本是误触
+            self._notify("录音太短，说完再点结束", ok=False)
+            return
+
+        worker = _VoiceTranscribeWorker(wav, self)
+        worker.done.connect(self._on_voice_text)
+        worker.start()
+        self._voice_worker = worker
+        self._voice_btn.setEnabled(False)
+        self._notify("正在识别…")
+
+    def _auto_stop_voice(self):
+        if getattr(self, "_recorder", None) is not None:
+            self._toggle_voice()
+
+    def _on_voice_text(self, text, err):
+        self._voice_btn.setEnabled(True)
+        self._voice_worker = None
+        if err:
+            self._notify("语音识别失败：" + err, ok=False)
+            return
+        text = (text or "").strip()
+        if not text:
+            self._notify("没听清，再说一次？", ok=False)
+            return
+        cur = self._chat_input.text().strip()
+        self._chat_input.setText((cur + " " + text).strip() if cur else text)
+        self._chat_input.setFocus()
+        self._notify("已转成文字，检查后再回车发送")
 
     def _await_reply(self):
         """指令已发出：底栏常亮「正在思考」，直到回复落进历史。
@@ -915,12 +1187,29 @@ class WorkspaceWindow(QMainWindow):
         col.setSpacing(2)
         meta = QLabel("凌零")
         meta.setObjectName("bubbleMeta")
-        label = QLabel("正在思考")
-        label.setObjectName("bubbleThinking")
-        label.setTextFormat(Qt.PlainText)
-        label.setMinimumWidth(110)
         col.addWidget(meta, 0, Qt.AlignLeft)
-        col.addWidget(label, 0, Qt.AlignLeft)
+
+        steps_host = QWidget()
+        steps_host.setObjectName("stepCard")
+        steps_host.setAttribute(Qt.WA_StyledBackground, True)
+        steps_host.setFixedWidth(520)
+        host_layout = QVBoxLayout(steps_host)
+        host_layout.setContentsMargins(14, 10, 14, 12)
+        host_layout.setSpacing(6)
+        label = QLabel("正在思考")
+        label.setObjectName("stepTitleLive")
+        label.setTextFormat(Qt.PlainText)
+        # 三点动画只该改这几个字，不该改控件尺寸：宽度不定的话，每 420ms
+        # 的 setText 都会让整条对话流重排一次（实测 7ms/次，一直在抖）。
+        label.setFixedWidth(150)
+        host_layout.addWidget(label, 0, Qt.AlignLeft)
+        steps_box = QVBoxLayout()
+        steps_box.setContentsMargins(0, 2, 0, 0)
+        steps_box.setSpacing(4)
+        host_layout.addLayout(steps_box)
+        col.addWidget(steps_host, 0, Qt.AlignLeft)
+        self._thinking_steps_box = steps_box
+
         self._chat_layout.insertWidget(self._chat_layout.count() - 1, row)
         self._thinking_row = row
         self._thinking_label = label
@@ -929,7 +1218,49 @@ class WorkspaceWindow(QMainWindow):
         timer.timeout.connect(self._tick_thinking)
         timer.start(420)
         self._thinking_timer = timer
+        self._render_steps()
         QTimer.singleShot(0, self._scroll_chat_to_bottom)
+
+    def _on_plan_requested(self, steps):
+        """框架请求在工作台内确认计划（不进桌宠浮窗）。"""
+        self._pending_plan_steps = [str(s) for s in (steps or [])]
+        QTimer.singleShot(0, self._refresh_chat)
+
+    def _confirm_pending_plan(self):
+        self._pending_plan_steps = None
+        self.fw._confirm_plan()
+
+    def _cancel_pending_plan(self):
+        self._pending_plan_steps = None
+        self.fw._cancel_plan()
+
+    def _on_agent_step(self, stage: str, detail: str = ""):
+        """框架推送的处理阶段：追加到「正在思考」气泡里逐步展示。"""
+        if self._turn_steps and self._turn_steps[-1] == (stage, detail):
+            return
+        self._turn_steps.append((stage, detail))
+        self._render_steps()
+        QTimer.singleShot(0, self._scroll_chat_to_bottom)
+
+    def _render_steps(self):
+        """按 _turn_steps 重绘步骤列表：最新一条是进行中，其余打勾。"""
+        box = getattr(self, "_thinking_steps_box", None)
+        if box is None:
+            return
+        while box.count():
+            item = box.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        total = len(self._turn_steps)
+        for index, (stage, detail) in enumerate(self._turn_steps):
+            text = stage + (" · " + detail if detail else "")
+            mark = "●" if index == total - 1 else "✓"
+            label = QLabel(mark + " " + text)
+            label.setObjectName("agentStep")
+            label.setTextFormat(Qt.PlainText)
+            label.setWordWrap(True)
+            box.addWidget(label)
 
     def _tick_thinking(self):
         """三点循环：正在思考 / · / ·· / ···"""
@@ -954,6 +1285,7 @@ class WorkspaceWindow(QMainWindow):
             row.deleteLater()
         self._thinking_row = None
         self._thinking_label = None
+        self._thinking_steps_box = None
 
     def _pick_file(self):
         """弹系统文件框，把选中文件加入附件区（不自动发送）。"""
@@ -1009,18 +1341,53 @@ class WorkspaceWindow(QMainWindow):
         self._chat_input.setFocus()
         self._chat_input.selectAll()
 
-    def _refresh_chat(self):
-        # 回复已落进历史：收掉底栏常亮的「正在思考」
-        full_history = list(getattr(self.fw.memory, "history", []) or [])
-        if self._awaiting_reply and full_history and \
-                full_history[-1].get("role") == "assistant":
-            self._awaiting_reply = False
-            feedback = getattr(self, "_feedback", None)
-            if feedback is not None:
-                feedback.clear()
-            self._hide_thinking()
-        # 清空旧气泡（保留末尾的 stretch 弹簧）
-        self._hide_thinking()
+    @staticmethod
+    def _msg_sig(item: dict) -> tuple:
+        """一条历史消息的渲染特征：内容没变就不必重建它的气泡。"""
+        return (item.get("role") or "", item.get("ts") or 0,
+                str(item.get("content") or ""))
+
+    def _chat_sync_plan(self, sigs):
+        """这次刷新能复用多少旧气泡：返回 (模式, 丢掉几条, 从第几条开始补)。
+
+        * append：旧消息一条不差地还在，只补尾部——日常一轮对话就是这种；
+        * slide ：历史超过 60 条上限、前面滚出去几条，后面仍然对得上；
+        * full  ：清空对话、换主题、内容被改写，只能整表重建。
+        整表重建 60 条要 120ms，增量补一两条只要几毫秒。
+        """
+        old = [entry[0] for entry in self._msg_entries]
+        if not old:
+            return "full", 0, 0
+        if len(sigs) >= len(old) and sigs[:len(old)] == old:
+            return "append", 0, len(old)
+        # 从长到短找「旧尾巴 == 新开头」，命中就只丢掉前面滚出去的那几条
+        for keep in range(min(len(old), len(sigs)), 0, -1):
+            if old[-keep:] == sigs[:keep]:
+                return "slide", len(old) - keep, keep
+        return "full", 0, 0
+
+    @staticmethod
+    def _drop_entry_widgets(entry):
+        for widget in (entry[2], entry[3]):
+            if widget is None:
+                continue
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+
+    def _drop_chat_tail_rows(self):
+        """只拆尾部动态行（证据卡 / 计划卡），消息气泡原样保留。"""
+        for attr in ("_evidence_row", "_plan_card_row"):
+            row = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if row is not None:
+                row.hide()
+                row.setParent(None)
+                row.deleteLater()
+
+    def _clear_chat_rows(self):
+        """清空整个对话流（保留末尾的 stretch 弹簧）。"""
+        self._drop_chat_tail_rows()
         while self._chat_layout.count() > 1:
             item = self._chat_layout.takeAt(0)
             w = item.widget()
@@ -1031,35 +1398,82 @@ class WorkspaceWindow(QMainWindow):
                 w.setParent(None)
                 w.deleteLater()
         self._bubble_rows = []
+        self._msg_entries = []
+        self._rendered_day = None
+
+    def _append_chat_message(self, item: dict, sig) -> list:
+        """把一条历史消息渲染进对话流，返回记账条目（下次刷新据此复用）。"""
+        ts = item.get("ts") or 0
+        day = time.strftime("%Y-%m-%d", time.localtime(ts)) if ts else None
+        sep = None
+        if day and day != self._rendered_day:
+            sep = self._make_day_separator(day)
+            self._chat_layout.insertWidget(self._chat_layout.count() - 1, sep)
+            self._rendered_day = day
+        row, bubble, text = self._add_bubble(
+            item.get("role", ""), str(item.get("content", "")), ts,
+            item.get("meta") or {})
+        return [sig, day, sep, row, bubble, text]
+
+    def _refresh_chat(self):
+        # 回复已落进历史：收掉底栏常亮的「正在思考」
+        full_history = list(getattr(self.fw.memory, "history", []) or [])
+        if self._awaiting_reply and full_history and \
+                full_history[-1].get("role") == "assistant":
+            self._awaiting_reply = False
+            feedback = getattr(self, "_feedback", None)
+            if feedback is not None:
+                feedback.clear()
+        self._hide_thinking()
+
         history = full_history[-60:]
-        if not history:
-            empty = QLabel("还没有对话。在底部命令栏输入一句话，或点桌宠直接说。")
-            empty.setObjectName("emptyState")
-            empty.setAlignment(Qt.AlignCenter)
-            empty.setWordWrap(True)
-            self._chat_layout.insertWidget(0, empty)
+        sigs = [self._msg_sig(item) for item in history]
+        mode, drop, start = self._chat_sync_plan(sigs)
+        if mode == "full":
+            self._clear_chat_rows()
+            if not history:
+                empty = QLabel("还没有对话。在底部命令栏输入一句话，或点桌宠直接说。")
+                empty.setObjectName("emptyState")
+                empty.setAlignment(Qt.AlignCenter)
+                empty.setWordWrap(True)
+                self._chat_layout.insertWidget(0, empty)
         else:
-            last_day = None
-            for item in history:
-                ts = item.get("ts") or 0
-                day = time.strftime("%Y-%m-%d", time.localtime(ts)) if ts else None
-                if day and day != last_day:
-                    self._insert_day_separator(day)
-                    last_day = day
-                self._add_bubble(item.get("role", ""),
-                                 str(item.get("content", "")), ts,
-                                 item.get("meta") or {})
+            self._drop_chat_tail_rows()
+        if mode == "slide":
+            for entry in self._msg_entries[:drop]:
+                self._drop_entry_widgets(entry)
+            del self._msg_entries[:drop]
+            # 上面那条消息已经滚出屏幕了，首条气泡得补回一个日期分隔
+            if self._msg_entries and self._msg_entries[0][2] is None:
+                first = self._msg_entries[0]
+                sep = self._make_day_separator(first[1])
+                index = self._chat_layout.indexOf(first[3])
+                self._chat_layout.insertWidget(max(0, index), sep)
+                first[2] = sep
+        for item, sig in zip(history[start:], sigs[start:]):
+            self._msg_entries.append(self._append_chat_message(item, sig))
+        self._bubble_rows = [(e[4], e[5]) for e in self._msg_entries
+                             if e[4] is not None]
+        self._refit_width = self._bubble_max_w()   # 气泡刚按当前宽度量过
         # 最近一次本机读取的证据卡：只说「读完了」用户无从判断读了什么
         log = self._read_log()
         if log:
-            self._insert_evidence_card(log[-1])
+            self._evidence_row = self._insert_evidence_card(log[-1])
         # 仍在等待回复（例如等待期间切页刷新）：重新挂上思考气泡
         if self._awaiting_reply:
             self._show_thinking()
+        # 待确认的计划：在工作台对话流里就地给确认卡，不弹桌宠浮窗
+        if self._pending_plan_steps:
+            card = _PlanAskCard(self._pending_plan_steps,
+                                on_confirm=self._confirm_pending_plan,
+                                on_cancel=self._cancel_pending_plan)
+            self._chat_layout.insertWidget(self._chat_layout.count() - 1, card)
+            self._plan_card_row = card
         # 滚动到底部
         QTimer.singleShot(0, self._scroll_chat_to_bottom)
 
-    def _insert_day_separator(self, day: str):
+    @staticmethod
+    def _make_day_separator(day: str) -> QWidget:
         row = QWidget()
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
@@ -1073,10 +1487,15 @@ class WorkspaceWindow(QMainWindow):
         lab = QLabel(day)
         lab.setObjectName("bubbleMeta")
         h.insertWidget(1, lab)
-        self._chat_layout.insertWidget(self._chat_layout.count() - 1, row)
+        return row
 
     def _add_bubble(self, role: str, content: str, ts: float = 0,
                     meta: dict = None):
+        """渲染一条消息，返回 (行控件, 气泡, 气泡文本)。
+
+        气泡/文本回给增量渲染记账用（宽度重排只认气泡），系统提示没有气泡，
+        返回 (行控件, None, None)。
+        """
         is_me = role == "user"
         align = Qt.AlignRight if is_me else Qt.AlignLeft
         who = "你" if is_me else "凌零"
@@ -1094,20 +1513,23 @@ class WorkspaceWindow(QMainWindow):
         text = content if is_me else plain_text(content)
         # 系统事件（文档已生成 / 提醒触发等）不占气泡，改走通栏弱化提示
         if not is_me and text.startswith("[系统]"):
-            self._insert_system_note(text, ts)
-            return
+            return self._insert_system_note(text, ts), None, None
         text = _soft_break(text)
         bubble = QLabel(text)
         bubble.setTextFormat(Qt.PlainText)
         bubble.setObjectName("bubbleMe" if is_me else "bubbleAi")
         bubble.setWordWrap(True)
         bubble.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self._bubble_rows.append((bubble, text))
         self._fit_bubble(bubble, text)
         col = QVBoxLayout()
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(2)
         col.addWidget(meta_label, 0, align)
+        # 思考过程在回复上方：用户先看到「怎么想的」，再看到结果
+        if not is_me and isinstance(meta, dict):
+            steps = meta.get("steps")
+            if isinstance(steps, list) and steps:
+                col.addWidget(_StepCard(steps), 0, align)
         col.addWidget(bubble, 0, align)
         # 本轮产出的截图/标注图：直接在对话流里给缩略图，点开看大图，
         # 不让用户拿着一串 data/vision_locate 路径自己去翻文件
@@ -1120,6 +1542,7 @@ class WorkspaceWindow(QMainWindow):
         container.setLayout(col)
         # 插到末尾弹簧之前
         self._chat_layout.insertWidget(self._chat_layout.count() - 1, container)
+        return container, bubble, text
 
     def _make_image_thumb(self, path: str):
         """生成对话页缩略图：读不出图就静默跳过，不把对话流弄断。"""
@@ -1200,6 +1623,7 @@ class WorkspaceWindow(QMainWindow):
         h.setContentsMargins(0, 0, 0, 0)
         h.addWidget(lab, 0, Qt.AlignLeft)
         self._chat_layout.insertWidget(self._chat_layout.count() - 1, row)
+        return row
 
     def _insert_evidence_card(self, ev: dict):
         """对话页里附一张卡：列了几项、读了几页、跳过什么、截断到多少字。"""
@@ -1223,6 +1647,7 @@ class WorkspaceWindow(QMainWindow):
         h.setContentsMargins(0, 0, 0, 0)
         h.addWidget(lab, 0, Qt.AlignLeft)
         self._chat_layout.insertWidget(self._chat_layout.count() - 1, row)
+        return row
 
     def _fit_bubble(self, bubble: QLabel, text: str):
         """气泡宽和高都自己算死：宽度按文本实测收缩，最多占可视宽的 ratio。
@@ -1256,12 +1681,27 @@ class WorkspaceWindow(QMainWindow):
         return max(int(base * theme.DIM["bubble_max_ratio"]), floor)
 
     def _refit_bubbles(self):
-        for bubble, text in getattr(self, "_bubble_rows", []):
+        """按当前可视宽重排气泡。
+
+        只在宽度真的变了的时候才排：一屏 60 个气泡重排一次要 7ms，
+        拖动窗口时这个回调会被连续触发，宽度没变就没必要重算。
+        """
+        rows = getattr(self, "_bubble_rows", None)
+        if not rows:
+            return
+        width = self._bubble_max_w()
+        if width == self._refit_width:
+            return
+        self._refit_width = width
+        for bubble, text in rows:
             self._fit_bubble(bubble, text)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        QTimer.singleShot(0, self._refit_bubbles)
+        # 拖动/最大化时 resizeEvent 会连续来几十次，防抖后再统一重排
+        timer = getattr(self, "_refit_timer", None)
+        if timer is not None and getattr(self, "_bubble_rows", None):
+            timer.start()
 
     def _scroll_chat_to_bottom(self):
         bar = self._chat_scroll.verticalScrollBar()
@@ -1389,6 +1829,99 @@ class WorkspaceWindow(QMainWindow):
         self._notify("已删除规则族「%s」（%d 条）" % (family, removed)
                      if removed else "没有删掉任何规则，请刷新后重试",
                      ok=bool(removed))
+
+    # ---------------- 页面：技能 ----------------
+    def _build_skills_page(self, hint):
+        page, v = self._page_shell(hint)
+        self._skills_table = self._table(
+            ["技能", "步骤", "需要参数", "重放次数", "来源"])
+        hh = self._skills_table.horizontalHeader()
+        for col in (1, 2, 3):
+            hh.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(4, QHeaderView.Stretch)
+        v.addWidget(self._skills_table, 1)
+        v.addWidget(self._button_row(
+            self._ghost("从文件学习…", self._learn_skill_file, "file-text"),
+            self._ghost("从文件夹学习…", self._learn_skill_dir, "folder"),
+            self._ghost("重放选中", self._replay_selected_skill, "play"),
+            self._ghost("删除选中", self._delete_skill, "trash")))
+        return page, self._refresh_skills
+
+    def _refresh_skills(self):
+        store = getattr(self.fw, "skills", None)
+        items = store.all() if store is not None else []
+        self._skills_table.setRowCount(len(items))
+        for i, s in enumerate(items):
+            values = [s.get("name", ""), len(s.get("steps") or []),
+                      "、".join(s.get("slots") or []) or "不需要",
+                      s.get("used", 0), s.get("source", "") or "跑完自动保存"]
+            for j, val in enumerate(values):
+                self._skills_table.setItem(i, j, _cell(val))
+
+    def _learn_skill_file(self):
+        from PyQt5.QtWidgets import QFileDialog
+        from pathlib import Path
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择要学习的文件", "", "所有文件 (*)")
+        if not path:
+            return
+        self.fw.request_skill_learn(path)
+        self._notify("已开始读「%s」，归纳完会请你确认" % Path(path).name)
+
+    def _learn_skill_dir(self):
+        from PyQt5.QtWidgets import QFileDialog
+        from pathlib import Path
+        path = QFileDialog.getExistingDirectory(self, "选择要学习的文件夹")
+        if not path:
+            return
+        self.fw.request_skill_learn(path)
+        self._notify("已开始读「%s」，归纳完会请你确认" % Path(path).name)
+
+    def _replay_selected_skill(self):
+        name = self._selected_key(self._skills_table)
+        if not name:
+            self._notify("请先在表格里选中一条技能", ok=False)
+            return
+        self.fw.send_command(name)
+        self._notify("已让凌零重放「%s」" % name)
+
+    def _delete_skill(self):
+        name = self._selected_key(self._skills_table)
+        store = getattr(self.fw, "skills", None)
+        if not name or store is None:
+            self._notify("请先在表格里选中一条技能", ok=False)
+            return
+        if not self._confirm("删除技能", "确定删除技能「%s」？" % name,
+                             "删除后要重新学一遍；不影响对话记录与规则。"):
+            self._notify("已取消，未删除")
+            return
+        removed = store.remove(name)
+        self._refresh_skills()
+        self._notify("已删除技能「%s」" % name if removed
+                     else "没找到这条技能，请刷新后重试", ok=bool(removed))
+
+    def _on_skill_draft(self, draft):
+        """后台归纳完 → 弹确认框 → 用户点头才入库。"""
+        name = (draft or {}).get("name") or "未命名技能"
+        steps = (draft or {}).get("steps") or []
+        lines = ["%d. %s" % (i + 1, s.get("action", "?"))
+                 for i, s in enumerate(steps)]
+        detail = "\n".join(lines)
+        if (draft or {}).get("reason"):
+            detail = draft["reason"] + "\n\n步骤：\n" + detail
+        box = QMessageBox(self)
+        box.setWindowTitle("归纳出一条技能")
+        box.setText("学到：「%s」" % name)
+        box.setInformativeText(detail + "\n\n要存进技能库吗？")
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        box.setDefaultButton(QMessageBox.Yes)
+        if box.exec_() != QMessageBox.Yes:
+            self._notify("已放弃这条技能")
+            return
+        item, why = self.fw.commit_skill_draft(draft)
+        self._refresh_skills()
+        self._notify("已学会「%s」" % item["name"] if item
+                     else "没存成：%s" % why, ok=bool(item))
 
     # ---------------- 页面：轨迹 ----------------
     def _build_trace_page(self, hint):
@@ -2041,18 +2574,41 @@ class WorkspaceWindow(QMainWindow):
     def _connect_framework(self):
         # 用信号而不是 register_callback：后者是单值表，会覆盖桌宠的气泡回调
         try:
-            self.fw.history_changed.connect(self._refresh_chat)
+            self.fw.history_changed.connect(self._on_history_changed)
         except Exception as e:      # noqa: BLE001
             logger.warning(f"[Workspace] 对话信号连接失败: {e}")
+
+    def _on_history_changed(self):
+        """框架写进新消息时的入口。
+
+        先把「正在思考」收掉（只改一行字，很便宜，看别的页时也不会留着
+        一句过期的等待提示），再决定要不要重绘对话流：窗口收在托盘、或
+        用户正在看别的页时不重绘——整表重建要 100ms 出头，而此刻它根本
+        不在屏幕上，只会白白卡住正在回复的桌宠。回到对话页/重新打开
+        工作台时 refresh_current 会照常刷新。
+        """
+        history = list(getattr(self.fw.memory, "history", []) or [])
+        if self._awaiting_reply and history and \
+                history[-1].get("role") == "assistant":
+            self._awaiting_reply = False
+            self._hide_thinking()
+            feedback = getattr(self, "_feedback", None)
+            if feedback is not None:
+                feedback.clear()
+        if not self.isVisible() or \
+                PAGE_DEFS[self._stack.currentIndex()][0] != "chat":
+            return
+        self._refresh_chat()
 
     def detach(self):
         """测试/销毁前断开信号，避免多个窗口实例重复刷新。"""
         try:
-            self.fw.history_changed.disconnect(self._refresh_chat)
+            self.fw.history_changed.disconnect(self._on_history_changed)
         except (TypeError, RuntimeError):
             pass
         self._status_timer.stop()
         self._feedback_timer.stop()
+        self._refit_timer.stop()
         # 网页台的重试链也得停：窗口都关了还在等「服务起来没有」没有意义，
         # 回调打在一个已 hide/待销毁的窗口上只会出事。
         self._web_timer.stop()
@@ -2142,6 +2698,9 @@ class WorkspaceWindow(QMainWindow):
         """主题只有一个来源：ui/theme.py。这里只记下选择并触发全局换肤。"""
         self._theme = theme.set_theme(
             name if name in ("light", "dark") else "dark")
+        # 字体/内边距都变了：旧气泡的尺寸不再有效，对话流必须整表重建
+        self._msg_entries = []
+        self._refit_width = 0
         self._recolor_icons()
         self._sync_web_theme()      # 工作台换肤时内嵌网页台一起换
         if hasattr(self, "_theme_btn"):
@@ -2183,6 +2742,10 @@ class WorkspaceWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
         self.refresh_current()
+        # 首次显示之后视口宽度才真正确定，气泡按真实宽度重排一次
+        # （窗口还没显示时构建的那批气泡量的是默认视口宽）
+        self._refit_width = 0
+        self._refit_bubbles()
         self._auto_start_web()
 
     def hide_to_pet(self):

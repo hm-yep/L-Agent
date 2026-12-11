@@ -3,6 +3,10 @@ __pycache__/
 .idea/
 dist/
 build/
+# 语音子进程的打包产物：会由 tools/build_exe.py 在本地重新生成（230MB 级），
+# 与 release/*.exe 不同，它不是单个文件、也不该塞进 git，只留在本机。
+dist_voice/
+release/voice_worker/
 # 只忽略根目录运行时数据（向量库/日志/记忆）；锚定后 finetune/data 样本仍可提交
 /data/
 .pytest_cache/

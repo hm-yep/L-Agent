@@ -7,19 +7,21 @@
 - TrayIcon:       托盘图标（右键退出）
 """
 
-from PyQt5.QtCore import Qt, QEvent, QRect, QTimer, QPropertyAnimation, pyqtSignal
+from PyQt5.QtCore import (
+    Qt, QEvent, QRect, QSize, QTimer, QPropertyAnimation, pyqtSignal,
+)
 from PyQt5.QtGui import QColor, QFont, QPainter, QPixmap, QPainterPath, QTextDocument
 from PyQt5.QtWidgets import (
     QWidget, QLabel, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox,
     QCheckBox, QSystemTrayIcon, QMenu, QAction, QGraphicsOpacityEffect,
     QGraphicsDropShadowEffect, QApplication, QSlider, QLineEdit,
-    QScrollArea, QFrame,
+    QScrollArea, QFrame, QLayout, QListWidget, QListWidgetItem, QStackedWidget,
 )
 
 from framework import config
 from framework.utils import plain_text, resource_path, logger
 from . import theme
-from .icons import icon_label, pixmap
+from .icons import icon, icon_label, pixmap
 
 
 # ============================================================
@@ -341,10 +343,15 @@ class SettingsDialog(QWidget):
     test_lora_requested = pyqtSignal(str, str, str)        # 测试本地微调加载
     exit_requested = pyqtSignal()
 
-    MIN_WIDTH = 360              # 窗口最小宽度
-    MAX_WIDTH = 520              # 窗口最大宽度（再宽就挡住半个桌面了）
-    SCREEN_HEIGHT_RATIO = 0.88   # 窗口最高占屏幕可用高度的比例，超出部分滚动
+    # 桌面端对话框尺寸：够宽才放得下左导航 + 右内容，够高才一屏看完一页
+    DEFAULT_WIDTH = 880
+    DEFAULT_HEIGHT = 610
+    MIN_WIDTH = 720
+    MIN_HEIGHT = 480
     SCREEN_MARGIN = 8            # 与屏幕边缘的最小间距
+    NAV_W = 172                  # 左侧分类导航宽度
+    NAV_ITEM_H = 38              # 导航项行高
+    FIELD_LABEL_W = 76           # 两栏字段行里左侧标签的固定宽度
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -355,255 +362,233 @@ class SettingsDialog(QWidget):
         self.setWindowTitle("设置")
         self._drag_pos = None
 
-        # 内容装进滚动区：屏幕装不下时可以滚，设置项不会被挤出屏幕
+        # 桌面端双栏：标题栏在上、页脚在下，中间左边分类导航、右边分页内容
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        self._scroll = QScrollArea()
-        self._scroll.setObjectName("settingsScroll")
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setFrameShape(QFrame.NoFrame)
-        self._scroll.viewport().setAutoFillBackground(False)
-        outer.addWidget(self._scroll)
+        shell = QWidget()
+        shell.setObjectName("settingsShell")
+        self._shell = shell
+        outer.addWidget(shell)
+        root = QVBoxLayout(shell)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        panel = QWidget()
-        panel.setObjectName("settingsPanel")
-        self._scroll.setWidget(panel)
-        self._panel = panel
-        panel.installEventFilter(self)      # 面板空白处按下也能拖动整窗
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(theme.SP["xxl"], theme.SP["l"],
-                                  theme.SP["xxl"], theme.SP["l"])
-        layout.setSpacing(theme.SP["m"])
-
-        # ---- 标题栏：标题 + 右上角关闭按钮 ----
-        title_row = QHBoxLayout()
+        # ---- 标题栏（空白处可拖整窗）----
+        header = QWidget()
+        header.setObjectName("settingsHeader")
+        self._header = header
+        header.installEventFilter(self)
+        head = QHBoxLayout(header)
+        head.setContentsMargins(theme.SP["xxl"], theme.SP["m"],
+                                theme.SP["m"], theme.SP["m"])
+        head.setSpacing(theme.SP["s"])
         title = QLabel("设置")
-        title.setObjectName("settingsTitle")
-        title_row.addWidget(title)
-        title_row.addStretch()
+        title.setObjectName("settingsHeading")
+        head.addWidget(title, 1)
         close_btn = QPushButton("×")
         close_btn.setObjectName("settingsClose")
         close_btn.setFixedSize(26, 26)
         close_btn.setToolTip("关闭设置（Esc）")
         close_btn.setCursor(Qt.PointingHandCursor)
         close_btn.clicked.connect(self.close)
-        title_row.addWidget(close_btn)
-        layout.addLayout(title_row)
+        head.addWidget(close_btn)
+        root.addWidget(header)
+        root.addWidget(self._rule())
 
-        # ================= AI 配置 =================
-        ai_icon = icon_label("robot", theme.T("ACCENT"), 17)
-        ai_title = QLabel("DeepSeek AI 配置")
-        ai_title.setObjectName("settingsTitle")
-        ai_row = QHBoxLayout()
-        ai_row.setSpacing(theme.SP["s"])
-        ai_row.addWidget(ai_icon)
-        ai_row.addWidget(ai_title, 1)
-        layout.addLayout(ai_row)
+        # ---- 左导航 + 右分页 ----
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        root.addLayout(body, 1)
+
+        self._nav = QListWidget()
+        self._nav.setObjectName("settingsNav")
+        self._nav.setFixedWidth(self.NAV_W)
+        self._nav.setFocusPolicy(Qt.NoFocus)         # 不用键盘导航，别抢焦点
+        self._nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body.addWidget(self._nav)
+
+        self._pages = QStackedWidget()
+        self._pages.setObjectName("settingsPages")
+        body.addWidget(self._pages, 1)
+
+        # ---- 页 1：云端模型 ----
+        v = self._add_page("robot", "云端模型",
+                           "DeepSeek 接口：Key、地址与默认模型")
 
         # API Key（可切换明文/密文）
-        layout.addWidget(QLabel("API Key："))
-        key_row = QHBoxLayout()
         self._api_key = QLineEdit()
         self._api_key.setEchoMode(QLineEdit.Password)
         self._api_key.setPlaceholderText("sk-xxxxxxxxxxxxxxxx")
         self._api_key.setText(config.DEEPSEEK_API_KEY)
         self._eye = QPushButton("显示")
-        self._eye.setObjectName("miniButton")
+        self._eye.setObjectName("settingsAction")
         self._eye.setFixedWidth(52)
         self._eye.setCheckable(True)
         self._eye.toggled.connect(self._toggle_key_visible)
-        key_row.addWidget(self._api_key)
+        key_row = QHBoxLayout()
+        key_row.setSpacing(theme.SP["s"])
+        key_row.addWidget(self._api_key, 1)
         key_row.addWidget(self._eye)
-        layout.addLayout(key_row)
+        self._field(v, "API Key", key_row)
 
         # 接口地址
-        layout.addWidget(QLabel("接口地址："))
         self._base_url = QLineEdit()
         self._base_url.setPlaceholderText("https://api.deepseek.com")
         self._base_url.setText(config.DEEPSEEK_BASE_URL)
-        layout.addWidget(self._base_url)
+        self._field(v, "接口地址", self._base_url)
 
         # 模型选择（下拉 + 可手输自定义）
-        layout.addWidget(QLabel("模型种类："))
         self._model = QComboBox()
         self._model.setEditable(True)
         self._model.addItems(config.DEEPSEEK_MODELS)
         self._model.setCurrentText(config.DEEPSEEK_MODEL)
-        layout.addWidget(self._model)
+        self._field(v, "模型种类", self._model,
+                    "也可手输其它 OpenAI 兼容模型名")
 
         # 测试连接 + 状态
-        test_row = QHBoxLayout()
         self._test_btn = QPushButton("测试连接")
-        self._test_btn.setObjectName("settingsButton")
+        self._test_btn.setObjectName("settingsAction")
         self._test_btn.clicked.connect(self._on_test)
         self._ai_status = QLabel("未配置")
         self._ai_status.setObjectName("aiStatus")
         self._ai_status.setWordWrap(True)
-        test_row.addWidget(self._test_btn)
-        test_row.addWidget(self._ai_status)
-        layout.addLayout(test_row)
+        v.addLayout(self._status_row(self._test_btn, self._ai_status))
 
-        # 分隔线：复用全局 QSS 里的 #hline，不再写行内样式
-        sep = QFrame()
-        sep.setObjectName("hline")
-        sep.setFrameShape(QFrame.HLine)
-        sep.setFixedHeight(1)
-        layout.addWidget(sep)
-
-        # ================= 本地微调模型（LoRA）=================
+        # ---- 页 2：本地微调（LoRA）----
         # 主链路的第一个 provider：开启后先问本地模型，答得不合协议才退云端。
-        lora_icon = icon_label("robot", theme.T("ACCENT"), 17)
-        lora_title = QLabel("本地微调模型（LoRA，选填）")
-        lora_title.setObjectName("settingsTitle")
-        lora_head = QHBoxLayout()
-        lora_head.setSpacing(theme.SP["s"])
-        lora_head.addWidget(lora_icon)
-        lora_head.addWidget(lora_title, 1)
-        layout.addLayout(lora_head)
+        v = self._add_page(
+            "sparkle", "本地微调",
+            "选填：开启后先问本地模型，答得不合动作协议再退给云端")
 
         self._lora_enabled = QCheckBox("使用本地微调模型（没配 Key 也能真对话）")
         self._lora_enabled.setChecked(config.LORA_ENABLED)
         self._lora_enabled.setToolTip(
             "开启后对话先问本地微调模型；答得不合动作协议会退给云端模型")
-        layout.addWidget(self._lora_enabled)
+        self._toggle(v, self._lora_enabled)
 
-        base_row = QHBoxLayout()
-        base_row.addWidget(QLabel("基座模型:"))
         self._lora_base = QLineEdit()
         self._lora_base.setPlaceholderText("Qwen/Qwen2.5-1.5B-Instruct")
         self._lora_base.setText(config.LORA_BASE_MODEL)
-        base_row.addWidget(self._lora_base)
-        layout.addLayout(base_row)
+        self._field(v, "基座模型", self._lora_base)
 
-        adapter_row = QHBoxLayout()
-        adapter_row.addWidget(QLabel("适配器:"))
         self._lora_adapter = QLineEdit()
         self._lora_adapter.setPlaceholderText("finetune/output")
         self._lora_adapter.setText(config.LORA_ADAPTER_PATH)
-        adapter_row.addWidget(self._lora_adapter)
-        layout.addLayout(adapter_row)
+        self._field(v, "适配器", self._lora_adapter)
 
-        device_row = QHBoxLayout()
-        device_row.addWidget(QLabel("设备:"))
         self._lora_device = QComboBox()
         self._lora_device.addItems(["auto", "cpu", "cuda"])
         self._lora_device.setCurrentText(config.LORA_DEVICE)
-        device_row.addWidget(self._lora_device)
-        layout.addLayout(device_row)
+        self._field(v, "设备", self._lora_device)
 
-        lora_test_row = QHBoxLayout()
         self._lora_test_btn = QPushButton("测试加载")
-        self._lora_test_btn.setObjectName("settingsButton")
+        self._lora_test_btn.setObjectName("settingsAction")
         self._lora_test_btn.setToolTip("真的加载一次基座与适配器，看能不能用")
         self._lora_test_btn.clicked.connect(self._on_test_lora)
         self._lora_status = QLabel("已启用 · 未验证" if config.LORA_ENABLED
                                    else "未启用（对话走云端模型）")
         self._lora_status.setObjectName("aiStatus")
         self._lora_status.setWordWrap(True)
-        lora_test_row.addWidget(self._lora_test_btn)
-        lora_test_row.addWidget(self._lora_status)
-        layout.addLayout(lora_test_row)
+        v.addLayout(self._status_row(self._lora_test_btn, self._lora_status))
 
-        sep2 = QFrame()
-        sep2.setObjectName("hline")
-        sep2.setFrameShape(QFrame.HLine)
-        sep2.setFixedHeight(1)
-        layout.addWidget(sep2)
+        # ---- 页 3：使用偏好 ----
+        v = self._add_page("prefs", "使用偏好",
+                           "性格、开机启动，以及凌零能动你电脑到什么程度")
 
-        # 性格切换
-        row1 = QHBoxLayout()
-        row1.addWidget(QLabel("性格："))
         self._persona = QComboBox()
         self._persona.addItems(list(config.PERSONALITIES.keys()))
         self._persona.setCurrentText(config.DEFAULT_PERSONALITY)
         self._persona.currentTextChanged.connect(self.personality_changed.emit)
-        row1.addWidget(self._persona)
-        layout.addLayout(row1)
+        self._field(v, "性格", self._persona)
 
         # 开机自启
         self._autostart = QCheckBox("开机自动启动")
         self._autostart.setChecked(config.AUTOSTART_ENABLED)
         self._autostart.toggled.connect(self.autostart_changed.emit)
-        layout.addWidget(self._autostart)
+        self._toggle(v, self._autostart)
 
         # 主动互动
         self._proactive = QCheckBox("无聊时主动搭话")
         self._proactive.setChecked(config.PROACTIVE_ENABLED)
         self._proactive.toggled.connect(self.proactive_changed.emit)
-        layout.addWidget(self._proactive)
+        self._toggle(v, self._proactive)
 
         # 文档生成（AI 调用本机工具创建 PPT / Word / Excel / PDF / HTML）
         self._doc = QCheckBox("允许凌零创建文件（PPT/Word/表格/PDF）")
         self._doc.setChecked(config.ALLOW_DOC_GENERATION)
         self._doc.toggled.connect(self.doc_changed.emit)
-        layout.addWidget(self._doc)
+        self._toggle(v, self._doc)
+
+        # ---- 页 4：外部服务 ----
+        v = self._add_page(
+            "globe", "外部服务",
+            "按需填 Key：配图、看屏幕、联网调研分别对应不同的服务")
 
         # 图库 Key（Pexels，选填）：填了之后凌零做 PPT 会自动联网配图
-        pexels_row = QHBoxLayout()
-        pexels_row.addWidget(QLabel("图库Key:"))
         self._pexels = QLineEdit()
         self._pexels.setEchoMode(QLineEdit.Password)
-        self._pexels.setPlaceholderText("选填，填了做PPT自动配图")
+        self._pexels.setPlaceholderText("Pexels API Key")
         self._pexels.setText(config.PEXELS_API_KEY)
-        pexels_row.addWidget(self._pexels)
-        layout.addLayout(pexels_row)
+        self._field(v, "图库 Key", self._pexels, "Pexels 图库，做 PPT 时自动配图")
 
         # 视觉模型（选填）：填了 Key 凌零就能"看"你的屏幕回答问题；
         # 默认智谱 glm-4.6v-flash，想换别的 OpenAI 兼容视觉模型再改下面两项
-        vision_row = QHBoxLayout()
-        vision_row.addWidget(QLabel("视觉Key:"))
         self._vision = QLineEdit()
         self._vision.setEchoMode(QLineEdit.Password)
-        self._vision.setPlaceholderText("选填，填了凌零能看懂你的屏幕")
+        self._vision.setPlaceholderText("智谱 Key")
         self._vision.setText(config.VISION_API_KEY)
-        vision_row.addWidget(self._vision)
-        layout.addLayout(vision_row)
+        self._field(v, "视觉 Key", self._vision, "填了凌零能看懂你的屏幕")
 
         self._vision_url = QLineEdit()
-        self._vision_url.setPlaceholderText(
-            "视觉地址，留空默认智谱 open.bigmodel.cn")
+        self._vision_url.setPlaceholderText("留空默认智谱地址")
         self._vision_url.setText(config.VISION_API_URL)
-        layout.addWidget(self._vision_url)
+        self._field(v, "视觉地址", self._vision_url)
 
         self._vision_model = QLineEdit()
-        self._vision_model.setPlaceholderText(
-            "视觉模型名，留空默认 glm-4.6v-flash")
+        self._vision_model.setPlaceholderText("留空默认 glm-4.6v-flash")
         self._vision_model.setText(config.VISION_MODEL)
-        layout.addWidget(self._vision_model)
+        self._field(v, "视觉模型", self._vision_model)
 
         # 搜索 Key（选填）：填了凌零能联网调研，给报告/PPT 收集真实资料
-        search_row = QHBoxLayout()
-        search_row.addWidget(QLabel("搜索Key:"))
         self._websearch = QLineEdit()
         self._websearch.setEchoMode(QLineEdit.Password)
-        self._websearch.setPlaceholderText(
-            "选填，智谱 Key 即可，填了能联网查资料")
+        self._websearch.setPlaceholderText("智谱 Key")
         self._websearch.setText(config.WEBSEARCH_API_KEY)
-        search_row.addWidget(self._websearch)
-        layout.addLayout(search_row)
+        self._field(v, "搜索 Key", self._websearch, "填了能联网查资料、做调研")
 
-        # 音效开关
+        # ---- 页 5：声音 ----
+        v = self._add_page("music", "声音", "气泡音与抽卡音的音量")
+
         self._sound = QCheckBox("音效（气泡音/抽卡音）")
         self._sound.setChecked(config.SOUND_ENABLED)
         self._sound.toggled.connect(self.sound_changed.emit)
-        layout.addWidget(self._sound)
+        self._toggle(v, self._sound)
 
-        # 音量
-        vol_row = QHBoxLayout()
-        vol_row.addWidget(QLabel("音量："))
         self._volume = QSlider(Qt.Horizontal)
         self._volume.setRange(0, 100)
         self._volume.setValue(int(config.SOUND_VOLUME * 100))
         self._volume.valueChanged.connect(
             lambda v: self.volume_changed.emit(v / 100.0)
         )
-        vol_row.addWidget(self._volume)
-        layout.addLayout(vol_row)
+        self._field(v, "音量", self._volume)
 
-        layout.addStretch()
+        # 导航与分页接上：切换分类只换右半边，窗口尺寸不变
+        self._nav.currentRowChanged.connect(self._on_page_changed)
+        self._nav.setCurrentRow(0)
 
-        # 按钮
-        btns = QHBoxLayout()
+        # 页脚常驻在滚动区之外：保存 / 退出任何时候都看得见
+        root.addWidget(self._rule())
+        footer = QWidget()
+        footer.setObjectName("settingsFooter")
+        self._footer = footer
+        foot_box = QHBoxLayout(footer)
+        foot_box.setContentsMargins(theme.SP["xxl"], theme.SP["m"],
+                                    theme.SP["xxl"], theme.SP["m"])
+        foot_box.setSpacing(theme.SP["s"])
+        hint = QLabel("改动点保存后立即生效")
+        hint.setObjectName("settingsHint")
+        foot_box.addWidget(hint, 1)
         save = QPushButton("保存")
         save.setObjectName("settingsButton")
         save.clicked.connect(self._save)
@@ -611,10 +596,120 @@ class SettingsDialog(QWidget):
         exit_btn = QPushButton("退出")
         exit_btn.setObjectName("exitButton")
         exit_btn.clicked.connect(self.exit_requested.emit)
-        btns.addStretch()
-        btns.addWidget(save)
-        btns.addWidget(exit_btn)
-        layout.addLayout(btns)
+        foot_box.addWidget(save)
+        foot_box.addWidget(exit_btn)
+        root.addWidget(footer)
+
+    # ------------------------------------------------------------
+    # 布局构件：分区卡片 + 两栏字段行（与工作台同一套卡片式排版）
+    # ------------------------------------------------------------
+    @staticmethod
+    def _rule() -> QFrame:
+        """一条 1px 分隔线（复用全局 #hline 样式）"""
+        line = QFrame()
+        line.setObjectName("hline")
+        line.setFrameShape(QFrame.HLine)
+        line.setFixedHeight(1)
+        return line
+
+    def _add_page(self, icon_name: str, title: str, desc: str) -> QVBoxLayout:
+        """加一页设置：左边多一个分类项，右边多一张内容卡。
+
+        返回卡片内的竖向布局，调用方往里塞字段行即可。窗口一次只显示一页，
+        所以每页再各自套一层滚动区，屏幕矮的时候单页能滚，窗口本身不跳。
+        """
+        card = QWidget()
+        card.setObjectName("settingsCard")
+        v = QVBoxLayout(card)
+        v.setContentsMargins(theme.SP["l"], theme.SP["m"],
+                             theme.SP["l"], theme.SP["m"])
+        v.setSpacing(theme.SP["s"])
+
+        page = QWidget()
+        page.setObjectName("settingsPage")
+        box = QVBoxLayout(page)
+        box.setContentsMargins(theme.SP["xxl"], theme.SP["l"],
+                               theme.SP["xxl"], theme.SP["l"])
+        box.setSpacing(theme.SP["s"])
+        d = QLabel(desc)
+        d.setObjectName("settingsPageDesc")
+        d.setWordWrap(True)
+        box.addWidget(d)
+        box.addWidget(card)
+        box.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("settingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setWidget(page)
+        self._pages.addWidget(scroll)
+
+        item = QListWidgetItem(icon(icon_name, theme.T("TEXT2"), 16), title)
+        item.setSizeHint(QSize(0, self.NAV_ITEM_H))
+        self._nav.addItem(item)
+        return v
+
+    def _on_page_changed(self, row: int):
+        """切分类：只换右半边内容，窗口尺寸和页脚位置都不动"""
+        if row < 0 or row >= self._pages.count():
+            return
+        self._pages.setCurrentIndex(row)
+        page = self._pages.currentWidget()
+        if isinstance(page, QScrollArea):
+            page.verticalScrollBar().setValue(0)
+
+    def _field(self, v, label: str, content, hint: str = ""):
+        """一行设置：左侧固定宽标签右对齐，右侧控件（或布局）占满剩余宽度。
+
+        标签固定宽度而不是各写各的冒号，字段左边才是一条直线——工作台里
+        的执行轨迹、授权列表都是这种表格化对齐，设置窗口沿用同一套。
+        """
+        row = QHBoxLayout()
+        row.setSpacing(theme.SP["m"])
+        lab = QLabel(label)
+        lab.setObjectName("settingsFieldLabel")
+        lab.setFixedWidth(self.FIELD_LABEL_W)
+        lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        row.addWidget(lab)
+        if isinstance(content, QLayout):
+            row.addLayout(content, 1)
+        else:
+            row.addWidget(content, 1)
+        v.addLayout(row)
+        if hint:
+            h = QLabel(hint)
+            h.setObjectName("settingsHint")
+            h.setWordWrap(True)
+            h.setContentsMargins(self.FIELD_LABEL_W + theme.SP["m"], 0, 0,
+                                 theme.SP["xs"])
+            v.addWidget(h)
+
+    def _status_row(self, button, status) -> QVBoxLayout:
+        """操作按钮 + 结果文案：都缩进到字段控件那一列，读起来是一条竖线。
+
+        状态文案单独占一行：连接结果里有模型名和脱敏 Key，挤在按钮右边会
+        折成两三行，按钮反而被压窄。
+        """
+        indent = self.FIELD_LABEL_W + theme.SP["m"]
+        box = QVBoxLayout()
+        box.setSpacing(theme.SP["xs"])
+        row = QHBoxLayout()
+        row.setContentsMargins(indent, theme.SP["xs"], 0, 0)
+        row.addWidget(button)
+        row.addStretch(1)
+        box.addLayout(row)
+        status.setContentsMargins(indent, 0, 0, 0)
+        box.addWidget(status)
+        return box
+
+    def _toggle(self, v, box):
+        """勾选项同样缩进到控件列，和上面的输入框左边缘对齐。"""
+        row = QHBoxLayout()
+        row.setContentsMargins(self.FIELD_LABEL_W + theme.SP["m"], 0, 0, 0)
+        row.addWidget(box, 1)
+        v.addLayout(row)
 
     # ------------------------------------------------------------
     # 尺寸与位置
@@ -625,19 +720,19 @@ class SettingsDialog(QWidget):
         return QApplication.primaryScreen().availableGeometry()
 
     def _fit_to_content(self):
-        """按内容量尺寸：宽度夹在 MIN/MAX 之间，高度不超过屏幕可用高度的一定比例。
-        超出高度的部分交给滚动区，所以内容再多也不会被切掉。"""
-        self._panel.ensurePolished()
-        hint = self._panel.sizeHint()
-        screen = self._available_screen()
+        """定一个桌面端对话框的尺寸：默认 880×610，屏幕小就按比例缩。
 
-        width = max(self.MIN_WIDTH, min(hint.width(), self.MAX_WIDTH))
-        max_height = max(320, int(screen.height() * self.SCREEN_HEIGHT_RATIO))
-        height = min(hint.height(), max_height)
-        if height < hint.height():
-            # 会出现竖直滚动条，把它的宽度补进窗口，免得内容被挤窄
-            width = min(width + self._scroll.verticalScrollBar().sizeHint().width(),
-                        self.MAX_WIDTH + 24)
+        不再按内容量高度——一页一屏是桌面设置的常态，内容多的一页自己滚，
+        窗口不会因为状态文案变长而忽大忽小。
+        """
+        screen = self._available_screen()
+        m = self.SCREEN_MARGIN
+        width = min(self.DEFAULT_WIDTH, max(self.MIN_WIDTH,
+                                            int(screen.width() * 0.72)))
+        height = min(self.DEFAULT_HEIGHT, max(self.MIN_HEIGHT,
+                                              int(screen.height() * 0.78)))
+        width = min(width, screen.width() - 2 * m)
+        height = min(height, screen.height() - 2 * m)
 
         if (width, height) != (self.width(), self.height()):
             self.setFixedSize(width, height)
@@ -659,7 +754,7 @@ class SettingsDialog(QWidget):
 
         早先是按固定偏移摆放，助手默认待在屏幕右下角，设置窗口的右侧和底部
         会跑到屏幕外（实测右下溢出 34px、底部溢出 114px），保存/退出按钮看不见
-        也点不到。现在先按内容定尺寸，再夹紧到屏幕内。
+        也点不到。现在按屏幕定尺寸，再夹紧到屏幕内。
         """
         self._fit_to_content()
         screen = self._available_screen()
@@ -682,12 +777,12 @@ class SettingsDialog(QWidget):
     # 整窗拖动
     # ------------------------------------------------------------
     def eventFilter(self, obj, event):
-        """面板空白处按下也能拖动整窗。
+        """标题栏空白处按下可拖整窗。
 
-        面板铺满窗口后那圈透明边就不存在了，没有这个兜底就只剩边角可拖。
-        落在输入框/下拉框/按钮上的事件由子控件自己吃掉，不会走到这里。
+        窗口现在是固定尺寸的桌面对话框，没有可拖的边角；不留这个抓手里
+        就只能靠标题栏文字拖。落在按钮上的事件由子控件自己吃掉。
         """
-        if obj is self._panel:
+        if obj is self._header:
             kind = event.type()
             if kind == QEvent.MouseButtonPress:
                 self._drag_begin(event)
@@ -735,20 +830,18 @@ class SettingsDialog(QWidget):
             self._lora_device.currentText().strip() or config.LORA_DEVICE)
 
     def set_lora_status(self, text: str):
-        """外部更新本地微调状态文案"""
+        """外部更新本地微调状态文案（窗口定尺，文案变长不会挤动布局）"""
         self._lora_status.setText(text)
-        self._panel.layout().activate()
-        self._fit_to_content()
 
     def set_ai_status(self, text: str):
-        """外部更新连接状态文案（文案变长会让窗口长高，不会顶掉底部按钮）"""
+        """外部更新连接状态文案"""
         self._ai_status.setText(text)
-        self._panel.layout().activate()
-        self._fit_to_content()
 
     def refresh_status(self, status_text: str):
-        """打开设置时同步当前 AI 状态"""
+        """打开设置时同步当前 AI 状态，以及聊天栏里刚切过的模型"""
         self._ai_status.setText(status_text)
+        if self._model.currentText() != config.DEEPSEEK_MODEL:
+            self._model.setCurrentText(config.DEEPSEEK_MODEL)
 
     def refresh_lora_status(self, status_text: str):
         """打开设置时同步当前本地微调状态（只改文字，不动窗口尺寸）"""
@@ -783,7 +876,12 @@ class SettingsDialog(QWidget):
             self._save_btn.setText("保存")
             self._save_btn.setEnabled(True)
             self.close()
-        QTimer.singleShot(900, _finish)
+        # 定时器挂在窗口上：窗口先被回收时它一起消失。用模块级 singleShot 时，
+        # 回调会在已析构的控件上执行（整窗测试里就是这条把堆写坏）。
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.timeout.connect(_finish)
+        self._save_timer.start(900)
         logger.info("[Settings] 设置已保存")
 
     def keyPressEvent(self, event):

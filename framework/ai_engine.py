@@ -706,6 +706,60 @@ def extract_preferences_llm(turns, api_key=None, base_url=None, model=None,
         return ""
 
 
+SKILL_LEARN_PROMPT = (
+    "你是「流程归纳器」。用户给了一份文件或文件夹的内容摘要，"
+    "你要从中归纳出一条下次遇到同类输入时可以直接重放的动作序列。\n"
+    "只能用下面这些动作，参数名必须完全一致：\n"
+    "- read_doc，参数 path：读取一个文档\n"
+    "- list_dir，参数 path：列出一个目录\n"
+    "- analyze_data，参数 path：分析一个表格文件\n"
+    "- web_search，参数 query：联网搜索\n"
+    "需要用户下次提供的值一律写成占位符 {路径} 或 {主题}，"
+    "绝对不要把具体路径、文件名或内容写死在步骤里。\n"
+    "步骤控制在 2 到 4 步之间。只输出一个 JSON 对象，不要解释、不要代码块：\n"
+    '{"name":"不超过12字的技能名","reason":"一句话说明这条技能干什么",'
+    '"steps":[{"action":"read_doc","path":"{路径}"}]}'
+)
+
+
+def propose_skill_llm(summary: str, api_key=None, base_url=None, model=None,
+                      timeout=30) -> str:
+    """同步调一次模型，从资料摘要归纳技能草案，返回模型原文。
+
+    返回空串 = 没配 Key / 请求失败 / 没有内容；调用方一律当「没归纳出来」。
+    只在「学」的时候调一次，重放不走这里。
+    """
+    key = (api_key or config.DEEPSEEK_API_KEY or "").strip()
+    if not key or not (summary or "").strip():
+        return ""
+    url = normalize_endpoint(base_url or config.DEEPSEEK_BASE_URL)
+    try:
+        resp = requests.post(
+            url,
+            headers={"Authorization": f"Bearer {key}",
+                     "Content-Type": "application/json"},
+            json={"model": model or config.DEEPSEEK_MODEL,
+                  "messages": [
+                      {"role": "system", "content": SKILL_LEARN_PROMPT},
+                      {"role": "user", "content": summary[:6000]},
+                  ],
+                  "temperature": 0,
+                  "max_tokens": 800},
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            logger.debug(f"[AI] 技能归纳 HTTP {resp.status_code}，跳过")
+            return ""
+        data = resp.json()
+        choices = data.get("choices") or []
+        if not choices:
+            return ""
+        return choices[0].get("message", {}).get("content") or ""
+    except (requests.RequestException, ValueError, KeyError, TypeError) as e:
+        logger.debug(f"[AI] 技能归纳失败（已忽略）: {type(e).__name__}")
+        return ""
+
+
 # ============================================================
 # 模拟 AI（离线降级，不依赖真实 API）
 # ============================================================

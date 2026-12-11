@@ -79,6 +79,26 @@ def main():
 
         os.makedirs(RELEASE_DIR, exist_ok=True)
         shutil.copy2(dist_exe, RELEASE_EXE)
+
+        # 语音 worker 单独打成 onedir：单文件包里的 Qt 和 ctranslate2 原生库会
+        # 撞车（worker 进程 0xC0000005），独立 worker 不含 Qt，放在 exe 同级目录。
+        voice_spec = os.path.join(build_root, "packaging", "voice_worker.spec")
+        if os.path.isfile(voice_spec):
+            subprocess.run(
+                [python, "-m", "PyInstaller", "--clean", "--noconfirm",
+                 "--distpath", os.path.join(build_root, "dist_voice"),
+                 "--workpath", os.path.join(tempfile.gettempdir(), "build_voice"),
+                 voice_spec],
+                cwd=build_root,
+                check=True,
+            )
+            built_voice = os.path.join(build_root, "dist_voice", "voice_worker")
+            if not os.path.isdir(built_voice):
+                raise SystemExit(f"语音 worker 构建失败: {built_voice}")
+            for dest_root in (os.path.join(build_root, "dist"), RELEASE_DIR):
+                dest = os.path.join(dest_root, "voice_worker")
+                shutil.rmtree(dest, ignore_errors=True)
+                shutil.copytree(built_voice, dest)
     finally:
         cleanup()
 

@@ -182,6 +182,15 @@ QComboBox {
 }
 QComboBox:hover { border-color: __BORDER_STRONG__; }
 QComboBox::drop-down { border: none; width: 20px; }
+
+/* 聊天栏里的模型切换：一个轻量 chip，点开是模型菜单 */
+QToolButton#modelSwitch {
+    color: __TEXT2__; background: __SURFACE2__;
+    border: 1px solid __BORDER__; border-radius: __RD_M__px;
+    padding: 4px 9px; font-size: __FS_SMALL__px;
+}
+QToolButton#modelSwitch:hover { border-color: __BORDER_STRONG__; color: __TEXT__; }
+QToolButton#modelSwitch::menu-indicator { image: none; width: 0px; }
 QComboBox QAbstractItemView {
     background: __SURFACE__; color: __TEXT__; border: 1px solid __BORDER__;
     selection-background-color: __ACCENT_SOFT__; selection-color: __TEXT__;
@@ -302,6 +311,13 @@ QPushButton#pickFile { background: transparent; border: none;
 QPushButton#pickFile:hover { background: __SURFACE2__; }
 QPushButton#pickFile:pressed { background: __PRESS__; }
 
+/* 语音输入：录音中整颗按钮变红，给"正在采集"一个一眼可见的状态 */
+QPushButton#voiceMic { background: transparent; border: none;
+                       border-radius: __RD_M__px; }
+QPushButton#voiceMic:hover { background: __SURFACE2__; }
+QPushButton#voiceMic:pressed { background: __PRESS__; }
+QPushButton#voiceMic[recording="true"] { background: __BAD__; }
+
 /* 附件卡片：命令栏里挂出的文件/文件夹，浅底 + 圆角，删除键悬停变红 */
 QWidget#attachmentCard { background: __SURFACE2__; border: 1px solid __BORDER__;
                          border-radius: __RD_S__px; }
@@ -412,6 +428,30 @@ QLabel#bubbleThinking {
     border-top-left-radius: __RD_S__px; border-radius: __RD_XL__px;
     padding: 9px 13px; font-size: __FS_BODY__px;
 }
+/* 处理过程里的单步：进行中 ● / 已完成 ✓ */
+QLabel#agentStep { color: __TEXT2__; font-size: __FS_BODY__px; padding: 1px 0; }
+/* 思考过程折叠卡片 */
+QWidget#stepCard { background: __SURFACE2__; border: 1px solid __BORDER__;
+                   border-radius: __RD_M__px; }
+QLabel#stepTitle { color: __TEXT__; font-size: __FS_BODY__px; font-weight: 600; }
+QLabel#stepTitleLive { color: __TEXT__; font-size: __FS_BODY__px; font-weight: 600; }
+QPushButton#stepToggle {
+    color: __TEXT2__; background: transparent; border: none;
+    font-size: __FS_BODY__px; font-weight: 600; padding: 0; text-align: left;
+}
+QPushButton#stepToggle:hover { color: __TEXT__; }
+/* 工作台内的计划确认卡 */
+QWidget#planCard { background: __SURFACE2__; border: 1px solid __BORDER__;
+                   border-radius: __RD_M__px; }
+QLabel#planCardTitle { color: __TEXT__; font-size: __FS_BODY__px;
+                       font-weight: 600; }
+QLabel#planCardStep { color: __TEXT3__; font-size: __FS_MICRO__px; }
+QPushButton#planStart { background: __ACCENT__; color: #FFFFFF; border: none;
+                        border-radius: __RD_S__px; padding: 6px 14px; }
+QPushButton#planCancel { background: transparent; color: __TEXT3__;
+                         border: 1px solid __BORDER__;
+                         border-radius: __RD_S__px; padding: 6px 14px; }
+QPushButton#planCancel:hover { color: __TEXT__; }
 /* 对话页图片缩略图（视觉定位标注图等）：点开在工作台内看大图 */
 QLabel#imageThumb {
     background: __SURFACE2__; border: 1px solid __BORDER__;
@@ -430,7 +470,7 @@ QLabel#systemNote {
    统一为半透明深底 + 浅字，贴在任意壁纸上都读得清
    ============================================================ */
 QWidget#inputPanel, QWidget#historyPanel, QWidget#bubblePanel,
-QWidget#cardPanel, QWidget#planCard, QWidget#grantCard, QWidget#taskPanel, QWidget#settingsPanel {
+QWidget#cardPanel, QWidget#planCard, QWidget#grantCard, QWidget#taskPanel {
     background: __FLOAT_BG__; border: 1px solid __FLOAT_BORDER__;
     border-radius: __RD_L__px;
 }
@@ -514,8 +554,52 @@ QLabel#historyTextPet {
     border: 1px solid __BORDER__;
 }
 QScrollArea#settingsScroll { background: transparent; border: none; }
-QLabel#settingsTitle { color: __FLOAT_TEXT__; font-size: __FS_LEAD__px;
-                        font-weight: __WT_SEMIBOLD__; background: transparent; }
+
+/* ===== 设置窗口：左分类导航 + 右分页内容，桌面端双栏结构 ===== */
+QWidget#settingsShell { background: __SURFACE__; border: 1px solid __BORDER__;
+                        border-radius: __RD_L__px; }
+QWidget#settingsHeader { background: transparent; }
+QWidget#settingsPanel { background: transparent; }
+QWidget#settingsPage { background: transparent; }
+QStackedWidget#settingsPages { background: transparent; }
+QWidget#settingsFooter { background: transparent;
+                         border-top: 1px solid __BORDER__;
+                         border-bottom-left-radius: __RD_L__px;
+                         border-bottom-right-radius: __RD_L__px; }
+QLabel#settingsHeading { color: __TEXT__; font-size: __FS_TITLE__px;
+                         font-weight: __WT_SEMIBOLD__; background: transparent; }
+QLabel#settingsPageDesc { color: __TEXT2__; font-size: __FS_SMALL__px;
+                          background: transparent; }
+/* 左侧导航：比面板深一档，选中项用强调色淡底，和主工作台的导航一致 */
+QListWidget#settingsNav { background: __BG__; border: none;
+                          border-right: 1px solid __BORDER__;
+                          padding: 8px 0; outline: none; }
+QListWidget#settingsNav::item { color: __TEXT2__; border-radius: __RD_M__px;
+                                margin: 2px 10px; padding-left: 10px; }
+QListWidget#settingsNav::item:hover { background: __HOVER__; color: __TEXT__; }
+QListWidget#settingsNav::item:selected { background: __ACCENT_SOFT__;
+                                         color: __TEXT__; }
+QLabel#settingsHeading { color: __TEXT__; font-size: __FS_TITLE__px;
+                         font-weight: __WT_SEMIBOLD__; background: transparent; }
+QWidget#settingsCard { background: __SURFACE2__; border: 1px solid __BORDER__;
+                       border-radius: __RD_L__px; }
+QLabel#settingsSection { color: __TEXT__; font-size: __FS_LEAD__px;
+                         font-weight: __WT_SEMIBOLD__; background: transparent; }
+QLabel#settingsFieldLabel { color: __TEXT2__; font-size: __FS_SMALL__px;
+                            background: transparent; }
+QLabel#settingsHint { color: __TEXT3__; font-size: __FS_CAPTION__px;
+                      background: transparent; }
+QLabel#aiStatus { color: __TEXT2__; font-size: __FS_CAPTION__px;
+                  background: transparent; }
+/* 卡片里的次级按钮：实心底，和卡片表面拉开一档 */
+QPushButton#settingsAction { background: __SURFACE__; color: __TEXT__;
+                             border: 1px solid __BORDER__;
+                             border-radius: __RD_M__px; padding: 6px 13px;
+                             font-size: __FS_SMALL__px; }
+QPushButton#settingsAction:hover { background: __HOVER__; color: __TEXT__;
+                                   border-color: __ACCENT_LINE__; }
+QPushButton#settingsAction:checked { background: __ACCENT_SOFT__;
+                                     border-color: __ACCENT_LINE__; }
 QPushButton#settingsButton { background: __ACCENT__; color: __ACCENT_TEXT__;
                              border: none; border-radius: __RD_M__px;
                              padding: 7px 16px; font-weight: __WT_MEDIUM__; }
@@ -551,10 +635,11 @@ QPushButton#grantDeny { background: transparent; color: __FLOAT_MUTED__;
                         border-radius: __RD_M__px; padding: 6px 12px;
                         font-size: __FS_SMALL__px; text-align: left; }
 QPushButton#grantDeny:hover { color: __BAD__; border-color: __BAD__; }
-/* 浮层里的 QLabel 默认继承全局深色文字会看不见，统一改成浮层文字色 */
+/* 浮层里的 QLabel 默认继承全局深色文字会看不见，统一改成浮层文字色
+   （设置窗口现在是实色表面，不在此列） */
 QWidget#bubblePanel QLabel, QWidget#cardPanel QLabel, QWidget#historyPanel QLabel,
 QWidget#inputPanel QLabel, QWidget#planCard QLabel, QWidget#grantCard QLabel,
-QWidget#taskPanel QLabel, QWidget#settingsPanel QLabel {
+QWidget#taskPanel QLabel {
     color: __FLOAT_TEXT__; background: transparent; }
 """
 

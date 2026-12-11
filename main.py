@@ -145,15 +145,17 @@ def run_selftest(window: PetWindow):
         window.show_settings()
         dlg = window.settings
         check("设置窗口已弹出", dlg.isVisible())
-        panel = dlg._panel
         if offscreen:
-            logger.info("[SelfTest] 设置面板布局几何检查: SKIP（离屏 Qt）")
+            logger.info("[SelfTest] 设置窗口布局几何检查: SKIP（离屏 Qt）")
         else:
-            check("设置面板铺满窗口",
-                  (panel.width(), panel.height()) == (dlg.width(), dlg.height()))
-            check("设置内容没有被压窄",
-                  panel.sizeHint().width() <= dlg.width()
-                  and panel.sizeHint().height() <= dlg.height())
+            # 桌面端双栏：左侧分类项要和右侧分页一一对应，且内容区不能被
+            # 挤得比导航还窄（挤窄就说明窗口定得太小，两栏会重叠）。
+            check("设置分类与分页一一对应",
+                  dlg._nav.count() == dlg._pages.count() and dlg._nav.count() >= 4,
+                  f"导航 {dlg._nav.count()} / 分页 {dlg._pages.count()}")
+            body_w = dlg._pages.width()
+            check("设置内容区宽度足够", body_w >= dlg._nav.width() * 2,
+                  f"内容区 {body_w} / 导航 {dlg._nav.width()}")
         check("设置窗口整窗在屏幕内",
               dlg.x() >= screen.left() and dlg.y() >= screen.top()
               and dlg.x() + dlg.width() <= screen.right() + 1

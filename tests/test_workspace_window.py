@@ -21,7 +21,7 @@ from framework.core import Framework  # noqa: E402
 from ui import icons  # noqa: E402
 from ui.grant_card import GrantCard  # noqa: E402
 from ui.workspace_window import (HIDDEN_IN_NAV, OPERATION_ROWS, PAGE_DEFS,  # noqa: E402
-                                 WorkspaceWindow, page_index)
+                                 WorkspaceWindow, _PlanAskCard, page_index)
 
 
 # 必须保留 QApplication 引用：写成 `QApplication.instance() or QApplication([])`
@@ -57,9 +57,9 @@ def test_is_a_standard_resizable_main_window(fw_and_window):
     assert w.minimumWidth() >= 900 and w.minimumHeight() >= 600
 
 
-def test_eight_pages_are_real(fw_and_window):
+def test_nine_pages_are_real(fw_and_window):
     _fw, w, _path = fw_and_window
-    assert w._stack.count() == len(PAGE_DEFS) == 8
+    assert w._stack.count() == len(PAGE_DEFS) == 9
     for i, (key, title, _hint) in enumerate(PAGE_DEFS):
         w.switch_page(i)
         assert w._title.text() == title
@@ -71,10 +71,10 @@ def test_eight_pages_are_real(fw_and_window):
 
 
 def test_trace_page_hidden_from_nav_but_reachable(fw_and_window):
-    """工程面板不进左侧导航：7 个页签，切过去时不许留一个「亮着却不对应」的项。"""
+    """工程面板不进左侧导航：8 个页签，切过去时不许留一个「亮着却不对应」的项。"""
     _fw, w, _path = fw_and_window
     buttons = [b for b in w._nav_buttons if b is not None]
-    assert len(buttons) == 7
+    assert len(buttons) == 8
     assert "执行轨迹" not in [b.text().strip() for b in buttons]
 
     w.switch_page(page_index("trace"))
@@ -281,7 +281,7 @@ def test_trace_page_shows_real_turns(fw_and_window):
     fw.trajectory.start_turn(pre_hash="a")
     fw.trajectory.append("action", action="todo_add", source="model")
     fw.trajectory.end_turn(post_hash="b", undo_ledger=None)
-    w.switch_page(3)
+    w.switch_page(page_index("trace"))
     assert w._trace_table.rowCount() >= 1
     assert "t_" in w._trace_table.item(0, 0).text()
     assert "哈希链" in w._detail_view.toPlainText() or "轮次" in \
@@ -307,7 +307,7 @@ def test_delivery_page_shows_real_files(fw_and_window, tmp_path):
     fake = tmp_path / "报告.pptx"
     fake.write_bytes(b"x")
     fw.tasks.add_delivery("报告.pptx", str(fake), "ppt")
-    w.switch_page(4)
+    w.switch_page(page_index("deliveries"))
     assert w._delivery_list.count() >= 1
     assert "报告.pptx" in w._delivery_list.item(0).text()
 
@@ -357,6 +357,80 @@ def test_global_command_bar_present(fw_and_window):
     w._send()
     assert seen == ["加个待办：交周报"]
     assert w._chat_input.text() == ""
+
+
+def test_voice_button_sits_next_to_input_and_fills_text(fw_and_window):
+    """工作台要有语音入口：识别结果回填输入框，但不自动发送。"""
+    _fw, w, _path = fw_and_window
+    mic = w.findChild(QPushButton, "voiceMic")
+    assert mic is not None, "输入框旁应当有语音按钮"
+    assert mic.isEnabled()
+
+    # 提示条会起 6 秒 QTimer，离屏测试里窗口销毁后仍会回调 → 换成纯记录
+    notes = []
+    w._notify = lambda msg, ok=True: notes.append((msg, ok))
+    sent = []
+    w.fw.send_command = lambda t: sent.append(t)
+    w._on_voice_text("  明天下午三点提醒我开会  ", "")
+    assert w._chat_input.text() == "明天下午三点提醒我开会"
+    assert sent == [], "转写完成后交给用户确认，不能替他发出去"
+    assert mic.isEnabled(), "识别结束后按钮要恢复可点"
+    assert notes and notes[-1][1] is True
+
+
+def test_voice_empty_or_failed_keeps_existing_input(fw_and_window):
+    """没听清 / 识别失败时，不能把用户已经打好的字冲掉。"""
+    _fw, w, _path = fw_and_window
+    notes = []
+    w._notify = lambda msg, ok=True: notes.append((msg, ok))
+    w._chat_input.setText("已有内容")
+    w._on_voice_text("", "")
+    assert w._chat_input.text() == "已有内容"
+    assert notes[-1][1] is False
+    w._on_voice_text("", "识别超时")
+    assert w._chat_input.text() == "已有内容"
+    assert "识别失败" in notes[-1][0] and notes[-1][1] is False
+    assert w._voice_btn.isEnabled()
+
+
+def test_model_switcher_lives_in_composer(fw_and_window):
+    """模型切换放在聊天栏：显示当前模型，选中即切、并写入配置。"""
+    from PyQt5.QtWidgets import QToolButton
+    from framework import config
+
+    _fw, w, _path = fw_and_window
+    chip = w.findChild(QToolButton, "modelSwitch")
+    assert chip is not None, "聊天栏应当有模型切换按钮"
+    assert chip.text() == w._model_label(config.DEEPSEEK_MODEL)
+    assert chip.menu() is not None and len(chip.menu().actions()) >= 2
+
+    calls = []
+    w.fw.set_ai_config = lambda **kw: calls.append(kw)
+    w._notify = lambda msg, ok=True: None
+    # 选一个和当前生效值不同的模型，避免被前面测试改过的全局配置影响
+    target = next(m for m in config.DEEPSEEK_MODELS
+                  if m != config.DEEPSEEK_MODEL)
+    w._on_model_changed(target)
+    assert calls == [{"model": target}]
+    assert chip.text() == w._model_label(target)
+
+
+def test_model_switch_rolls_back_on_failure(fw_and_window):
+    """写配置失败时按钮要退回真实生效值，不能显示成切换成功。"""
+    from PyQt5.QtWidgets import QToolButton
+    from framework import config
+
+    _fw, w, _path = fw_and_window
+    chip = w.findChild(QToolButton, "modelSwitch")
+    w._notify = lambda msg, ok=True: None
+
+    def boom(**_kw):
+        raise RuntimeError("写配置失败")
+
+    w.fw.set_ai_config = boom
+    target = next(m for m in config.DEEPSEEK_MODELS if m != config.DEEPSEEK_MODEL)
+    w._on_model_changed(target)
+    assert chip.text() == w._model_label(config.DEEPSEEK_MODEL)
 
 
 def test_web_page_shows_only_the_web_input(fw_and_window):
@@ -696,7 +770,7 @@ def test_file_menu_exit_is_wired_to_real_quit(fw_and_window):
 
 def test_about_page_describes_only_real_controls(fw_and_window):
     _fw, w, _path = fw_and_window
-    w.switch_page(7)
+    w.switch_page(page_index("about"))
     text = w.help_text()
     assert "新建对话" in text and "查看更新" in text
     assert "退出程序" in text
@@ -715,7 +789,7 @@ def test_switches_are_buttons_not_readonly_chips(fw_and_window):
     from PyQt5.QtWidgets import QLabel
     from ui.workspace_window import SWITCH_ROWS
     _fw, w, _path = fw_and_window
-    w.switch_page(7)
+    w.switch_page(page_index("about"))
     btns = [b for b in w.findChildren(QPushButton)
             if b.objectName() == "switchToggle"]
     assert len(btns) == len(SWITCH_ROWS) == 7
@@ -1099,3 +1173,41 @@ def test_refresh_keeps_thinking_bubble_until_reply_arrives(fw_and_window):
     w._refresh_chat()
     assert w._thinking_row is None
     assert w._awaiting_reply is False
+
+
+def test_agent_steps_render_in_thinking_bubble(fw_and_window):
+    """框架推送的处理阶段要逐步挂在思考气泡里，最新一步是进行中。"""
+    _fw, w, _path = fw_and_window
+    w.switch_page(0)
+    w._show_thinking()
+    w._on_agent_step("理解需求", "正在分析")
+    w._on_agent_step("规划动作", "模型正在生成动作序列")
+    assert len(w._turn_steps) == 2
+    assert w._thinking_steps_box.count() == 2
+    texts = [w._thinking_steps_box.itemAt(i).widget().text()
+             for i in range(w._thinking_steps_box.count())]
+    assert texts[0].startswith("✓") and "理解需求" in texts[0]
+    assert texts[1].startswith("●") and "规划动作" in texts[1]
+    w._hide_thinking()
+
+
+def test_framework_emits_step_signal(fw_and_window):
+    """框架层要能把处理阶段通过信号推给界面。"""
+    fw, _w, _path = fw_and_window
+    seen = []
+    fw.step_changed.connect(lambda stage, detail: seen.append((stage, detail)))
+    fw._emit_step("理解需求", "正在分析")
+    assert seen == [("理解需求", "正在分析")]
+
+
+def test_plan_requested_renders_inline_card(fw_and_window):
+    """工作台模式下计划确认卡要就地渲染，不 popup 桌宠浮窗。"""
+    _fw, w, _path = fw_and_window
+    w.switch_page(0)
+    w._on_plan_requested(["打开文件", "读取内容", "生成摘要"])
+    assert w._pending_plan_steps == ["打开文件", "读取内容", "生成摘要"]
+    w._refresh_chat()
+    widgets = [w._chat_layout.itemAt(i).widget()
+               for i in range(w._chat_layout.count())]
+    assert any(isinstance(item, _PlanAskCard) for item in widgets)
+    w._pending_plan_steps = None
