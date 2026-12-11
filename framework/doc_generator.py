@@ -33,6 +33,19 @@ import requests
 from framework import config
 from framework.utils import logger
 
+
+def cn_date() -> str:
+    """封面日期（如「2026 年 12 月 11 日」）。
+
+    不能用 ``time.strftime("%Y 年 %m 月 %d 日")``：Windows 的 strftime 会把
+    格式串按当前 ANSI 代码页编码，英文系统（cp1252）里「年 / 月 / 日」直接
+    抛 UnicodeEncodeError，整份文档生成失败——CI（windows-latest 英文环境）
+    就是这样红的三条用例。这里自己拼，与 locale 无关。
+    """
+    t = time.localtime()
+    return "%04d 年 %02d 月 %02d 日" % (t.tm_year, t.tm_mon, t.tm_mday)
+
+
 # ============================================================
 # PPT 模板库：五套主题（配色 + 封面装饰风格）
 # 模型可在 content.template 里点名；没给就按内容关键词猜或用默认
@@ -1234,7 +1247,7 @@ def _gen_doc(spec: dict, path: str):
     p = document.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p.paragraph_format.space_before = Pt(10)
-    _docx_run(p.add_run(time.strftime("%Y 年 %m 月 %d 日")), font,
+    _docx_run(p.add_run(cn_date()), font,
               size=body_size, color=gray)
     document.add_page_break()
 
@@ -1463,8 +1476,7 @@ def _gen_pdf(spec: dict, path: str):
         story.append(Spacer(1, 8 * mm))
         story.append(Paragraph(escape(subtitle), cover_sub_style))
     story.append(Spacer(1, 28 * mm))
-    story.append(Paragraph(time.strftime("%Y 年 %m 月 %d 日"),
-                           cover_meta_style))
+    story.append(Paragraph(cn_date(), cover_meta_style))
     story.append(PageBreak())
 
     if len(sections) >= 2:

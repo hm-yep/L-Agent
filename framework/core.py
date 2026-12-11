@@ -2003,7 +2003,9 @@ class Framework(QObject):
                 self._finish_action()
                 return
 
-            default_name = time.strftime("截图_%Y%m%d_%H%M%S.png")
+            # 文件名里的中文不能写进 strftime 的格式串：Windows 会按 ANSI
+            # 代码页编码格式串，英文系统上「截图_」直接 UnicodeEncodeError。
+            default_name = "截图_" + time.strftime("%Y%m%d_%H%M%S") + ".png"
             self._stop_chain_watchdog()   # 用户慢慢选保存位置的时间不算超时
             path, _ = QFileDialog.getSaveFileName(
                 None, "保存截图", default_name,

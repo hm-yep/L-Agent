@@ -155,3 +155,35 @@ def test_html_compare_renders(tmp_path):
     with open(path, encoding="utf-8") as f:
         text = f.read()
     assert "<th>A</th>" in text and "成本低" in text and "见效快" in text
+
+
+def test_cover_date_survives_english_windows(monkeypatch, tmp_path):
+    """封面日期不许依赖系统 locale。
+
+    Windows 的 time.strftime 会把格式串按 ANSI 代码页编码：格式串里写
+    「年 / 月 / 日」，在英文系统（cp1252）上直接抛 UnicodeEncodeError，
+    整份文档生成失败。CI 的三条红用例就是这么来的（本机是中文代码页，
+    所以本地永远看不到）。这里把 strftime 换成「一见非 ASCII 格式串就抛」
+    的替身，等价于在英文 Windows 上跑。
+    """
+    import re
+    import time as time_mod
+
+    real_strftime = time_mod.strftime
+
+    def strict_strftime(fmt, *args):
+        if not fmt.isascii():
+            raise UnicodeEncodeError("locale", fmt, 0, len(fmt),
+                                     "encoding error")
+        return real_strftime(fmt, *args)
+
+    monkeypatch.setattr(time_mod, "strftime", strict_strftime)
+    for kind, suffix in (("doc", "docx"), ("pdf", "pdf")):
+        path = str(tmp_path / ("date." + suffix))
+        ok, err = generate(kind, {"title": "日期", "sections": [{"heading": "章"}]},
+                           path)
+        assert ok, err
+    import docx
+    paragraphs = "\n".join(p.text for p in docx.Document(
+        str(tmp_path / "date.docx")).paragraphs)
+    assert re.search(r"\d{4} 年 \d{2} 月 \d{2} 日", paragraphs), paragraphs
