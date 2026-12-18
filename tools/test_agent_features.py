@@ -660,6 +660,11 @@ _pump(1600)
 # ============================================================
 section("九、后悔药与技能层（全程零模型调用）")
 # ============================================================
+# 读文件 / 搜资料 / 分析表格之后现在会排「资料已到」跟进轮（c974284 起），
+# mock 的回复里带了 show_plan，于是上一节收尾留下了一个待确认计划；
+# 本节断言「撤销 / 存技能」全程零模型调用，先把计划状态清掉，否则「撤销」
+# 会被当成对计划的修改意见发给模型（CI 实测：快路径请了模型）。
+fw._plan = None
 import framework.core as core_mod
 from framework import effect_journal
 from framework.action_parser import VALID_ACTIONS
@@ -708,7 +713,12 @@ try:
     check("撤销把待办真删了",
           not any(t["text"] == "后悔药自测" for t in fw.tasks.todos))
     check("撤销把长期记忆真忘了", "后悔药自测事实" not in fw.memory.facts)
-    check("撤销只给一次（账已销）", fw._last_undo is None)
+    # c974284 起撤销改为跨轮账本：一次「撤销」只摘掉这一份，更早的账留在栈里
+    # 供下一次接着退。所以这里断言的是「加一条待办」这份已销，不是整栈清空。
+    check("撤销只给一次（这份账已销）",
+          all((e.get("text") or "") != "加一条待办：后悔药自测"
+              for e in fw._undo_history),
+          str([e.get("text") for e in fw._undo_history]))
     check("撤销报了明细", any("撤销" in b and "退回" in b for b in bubbles),
           str(bubbles))
 
@@ -760,7 +770,8 @@ try:
     fw._do_undo_last({})
     _pump(500)
     check("撤销把撤不回的原因逐条讲了（不是一句「已撤销」）",
-          fw._last_undo is None
+          all((e.get("text") or "") != "打开记事本"
+              for e in fw._undo_history)
           and any("撤不回" in b for b in bubbles), str(bubbles))
 finally:
     core_mod.AIWorker = _saved_ai
