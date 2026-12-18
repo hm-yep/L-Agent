@@ -7,7 +7,7 @@ classification, three-state permission gating, and an append-only audit log with
 A PyQt5 desktop pet is one optional front-end; the same execution layer also serves an
 HTTP API and a web console.
 
-`33 tools (27 real actions + 6 pure UI animations) · 901 passed / 1 skipped · 116 contract checks`
+`33 tools (27 real actions + 6 pure UI animations) · 904 passed / 1 skipped · 117 contract checks`
 
 Every number on this line is checked by `tools/check_contracts.py` on each run — including
 this line itself.
@@ -16,7 +16,7 @@ this line itself.
 
 | Claim | How it is checked | Honest scope |
 |---|---|---|
-| Tool contracts, undo, permission chain | 115 contract checks + 899 unit tests | Local, deterministic, no model needed |
+| Tool contracts, undo, permission chain | 117 contract checks + 904 passed / 1 skipped | Local, deterministic, no model needed |
 | Docs never drift from reality | Contract compares doc numbers against a real `pytest --collect-only` | Catches stale numbers, not wrong claims |
 | 27 tools produce real effects, 6 only animate | `VALID_ACTIONS` + effect-spec contract | The 6 animation tools have no side effects |
 | Robustness under perturbation | 56.25% → 81.25% on 32 synthetic tasks | **Offline rule engine, synthetic fixtures, zero real LLM** |
@@ -54,8 +54,8 @@ Linux: no Windows-only module is imported at module level (registry access is gu
 ## Verify it yourself
 
 ```bash
-python -m pytest -q                 # 901 passed / 1 skipped
-python tools/check_contracts.py     # 116/116
+python -m pytest -q                 # 904 passed / 1 skipped
+python tools/check_contracts.py     # 117/117
 python main.py --selftest           # 34/34
 ```
 

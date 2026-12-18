@@ -748,6 +748,14 @@ def main() -> int:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     check("README 不再使用过时的 119 项数字", "119 项" not in readme)
     check("README 不再写「约 95%」自评", "约 95%" not in readme)
+    # 115 / 899 这类旧数字藏在自然语言（「115 条契约和 899 条单测」）里，
+    # 躲过了只认「passed / skipped」句式的检查；从此中英文四份文档一起扫。
+    stale_claims = ("115 条", "899 条", "115 contract", "899 unit")
+    hits = []
+    for p in list(DOC_NUMBER_FILES) + [ROOT / "README.en.md"]:
+        text = p.read_text(encoding="utf-8")
+        hits += [f"{p.name}「{c}」" for c in stale_claims if c in text]
+    check("文档里不再出现 115/899 之类的旧口径数字", not hits, "；".join(hits))
     product_doc = (ROOT / "产品功能介绍.md").read_text(encoding="utf-8")
     # 自评加权分（曾经写 88.68%）是可自己给自己打分的数字，没有任何外部依据，
     # 留着只会被读成测量结果。已经删掉，不许悄悄写回来。

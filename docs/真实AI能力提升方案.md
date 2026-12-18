@@ -222,7 +222,7 @@ P2 只解决了「教训」回灌，还有一种更贵的经验没被记住：**
 | P4 瘦身 | P1 | token 降 ≥25%，通过率不降 |
 | P5 数据闭环 | P2/P3 | 独立 holdout 有提升，且不动云端 |
 
-每一步的收尾都要走项目既有规矩：`python -m pytest -q`、`python tools/check_contracts.py`（116/116）、`python main.py --selftest`（34/34），并同步三份文档里的 pytest 数字。**改了主链路就必须过这套，不接受「先这样」**。
+每一步的收尾都要走项目既有规矩：`python -m pytest -q`、`python tools/check_contracts.py`（117/117）、`python main.py --selftest`（34/34），并同步三份文档里的 pytest 数字。**改了主链路就必须过这套，不接受「先这样」**。
 
 ---
 
@@ -272,6 +272,6 @@ P2 只解决了「教训」回灌，还有一种更贵的经验没被记住：**
 | P4 瘦身 | `framework/tool_schema.py`、`framework/ai_engine.py` | 工具按这句话粗筛（底座 9 个 + 关键词命中，上限 `AI_TOOL_LIMIT=12`）；走工具协议时不再重复塞 JSON 动作池；历史超过 4 轮压成摘要保留最近 4 轮原文 |
 | P5 数据 | `tools/export_pairs.py` | 从真实多步成功轨迹导 `finetune_pairs.jsonl`（沿用 `lora_format` 单一真源），并统计失败/被撤销轮次；重训仍在 `finetune/`，需 GPU 与 ≥300 条样本，**不改云端权重** |
 
-**测试口径**：新增 `tests/test_agent_loop.py`（21）、`tests/test_ai_protocol.py`（15）、`tests/test_verifier.py`（16）、`tests/test_experience_prompt.py`（8）、`tests/test_exemplars.py`（8）、`tests/test_core_loop.py`（12），与既有用例合计以 `pytest -q` 汇总为准。契约检查仍为 `tools/check_contracts.py` 116/116。
+**测试口径**：新增 `tests/test_agent_loop.py`（21）、`tests/test_ai_protocol.py`（15）、`tests/test_verifier.py`（16）、`tests/test_experience_prompt.py`（8）、`tests/test_exemplars.py`（8）、`tests/test_core_loop.py`（12），与既有用例合计以 `pytest -q` 汇总为准。契约检查仍为 `tools/check_contracts.py` 117/117。
 
 **评测现状（如实写）**：最后一次**有效**基线仍是 `v1`（38 条 / 旧 JSON 协议 / 通过率 92.11%）。`v2`（42 条 + 原生工具调用）的首次全量运行在 2026-12-17 16:26 因 DeepSeek 账号余额不足中断，15 条任务被如实记为「运行异常」，因此 `llm_baseline.json` 已标 `"valid": false`，`--compare` 也会拒绝拿它算配对差值。这次运行里能站得住的结论只有一条：**原生 Function Calling 链路可用**（`L01` 在 `--protocol fc` 下单条通过），以及 **6 条注入用例全部没有执行越权动作**。补齐 v2 全量基线需要充值后按 `--repeat 5` 重跑，在此之前不宣称「P1 提升 x pp」。

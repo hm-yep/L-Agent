@@ -276,8 +276,8 @@ python tools/trace_view.py --trace data/trajectory.jsonl --out timeline.html
 
 | 口径 | 命令 | 实测结果（2026-11-19） |
 |---|---|---|
-| pytest 单测 | `pytest -q` | 901 passed / 1 skipped |
-| 契约检查 | `python tools/check_contracts.py` | 116/116 通过 |
+| pytest 单测 | `pytest -q` | 904 passed / 1 skipped |
+| 契约检查 | `python tools/check_contracts.py` | 117/117 通过 |
 | tools 集成自检 | `python tools/test_agent_features.py` | 157 通过 / 0 失败 |
 | 能力评测集 | `python tools/eval_tasks.py` | 38/38 通过 |
 | 启动冒烟 | `python main.py --selftest` | 36/36 通过（离屏跳过 2 项布局几何断言） |

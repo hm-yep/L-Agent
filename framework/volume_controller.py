@@ -18,12 +18,23 @@
 
 import ctypes
 import os
+import sys
 import uuid
 from ctypes import POINTER, byref, c_float, c_int, c_uint, c_void_p
-from ctypes import HRESULT, WINFUNCTYPE
 
 from framework import config
 from framework.utils import logger
+
+if sys.platform == "win32":
+    from ctypes import HRESULT, WINFUNCTYPE
+else:
+    # 非 Windows 没有 ctypes.windll / oledll / WINFUNCTYPE。本模块只在动作
+    # 方法体内惰性导入，主程序在 Linux 上仍能启动；这里占位让模块可被导入，
+    # 公开函数各自 try/except 兜底返回 -1 / []，不把调用方炸掉。
+    HRESULT = c_void_p
+
+    def WINFUNCTYPE(*_a, **_k):  # noqa: N802 仅 Windows 路径才会真正调用
+        raise OSError("WINFUNCTYPE 仅在 Windows 可用")
 
 
 class GUID(ctypes.Structure):
@@ -56,9 +67,12 @@ IID_IAudioEndpointVolume = GUID("{5CDF2C82-841E-4546-9722-0CF74078229A}")
 IID_IAudioSessionManager2 = GUID("{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}")
 IID_ISimpleAudioVolume = GUID("{87CE5498-68D6-44E5-9215-6DA47EF883D8}")
 
-_ole32 = ctypes.oledll.ole32
-_kernel32 = ctypes.windll.kernel32
-_user32 = ctypes.windll.user32
+if sys.platform == "win32":
+    _ole32 = ctypes.oledll.ole32
+    _kernel32 = ctypes.windll.kernel32
+    _user32 = ctypes.windll.user32
+else:
+    _ole32 = _kernel32 = _user32 = None
 
 
 
