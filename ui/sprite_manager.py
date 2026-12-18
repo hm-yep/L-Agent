@@ -105,6 +105,7 @@ class SpriteManager(QObject):
         self._speed = 1.0                 # 播放速度倍率
 
         self._cache = {}                  # (pose,size) -> [QPixmap,...]
+        self._flip_cache = {}             # (pose,size) -> 朝左的镜像帧
         self._seq = {}                    # pose -> [QPixmap,...] PNG序列帧原图（assets/characters）
         self._use_seq = False             # 当前姿态是否使用 PNG 序列帧
         self._movie = None                # QMovie（GIF模式）
@@ -182,6 +183,7 @@ class SpriteManager(QObject):
         if size != self._size:
             self._size = size
             self._cache.clear()          # 尺寸变化需重建缓存
+            self._flip_cache.clear()
             self.set_pose(self._pose)
 
     @property
@@ -211,6 +213,8 @@ class SpriteManager(QObject):
 
     def current_pixmap(self) -> QPixmap:
         """获取当前帧图像（已按朝向翻转）"""
+        key = None
+        frames = None
         if self._use_seq and self._pose in self._seq:
             key = (self._pose, self._size)
             if key not in self._cache:
@@ -232,7 +236,16 @@ class SpriteManager(QObject):
             pm = frames[self._frame_index % len(frames)]
 
         if self._direction == -1:
-            return pm.transformed(QTransform().scale(-1.0, 1.0))
+            if frames is None:
+                return pm.transformed(QTransform().scale(-1.0, 1.0))
+            # 朝左时别每帧重新变换一张图：整组镜像帧缓存住，按帧号取。
+            # 帧率提到 24fps 之后，这层缓存省下的是每帧一次 128px 重采样。
+            flipped = self._flip_cache.get(key)
+            if flipped is None or len(flipped) != len(frames):
+                flipped = [f.transformed(QTransform().scale(-1.0, 1.0))
+                           for f in frames]
+                self._flip_cache[key] = flipped
+            return flipped[self._frame_index % len(frames)]
         return pm
 
     def frame_interval_ms(self) -> int:

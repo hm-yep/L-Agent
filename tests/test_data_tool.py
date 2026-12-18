@@ -154,3 +154,14 @@ class TestActionContract:
                               {"action": "analyze_data",
                                "path": "D:/s.csv"}])
         assert [a["action"] for a in acts] == ["show_bubble", "analyze_data"]
+
+
+def test_summary_ranks_top_rows_with_labels():
+    """「谁最高 / 前三是谁」要能直接从摘要答出来。
+
+    真 BUG：以前摘要只给合计/均值，模型回答不了排名，只能再去 read_doc 硬读
+    原文（还被截断），然后原地打转。摘要里必须带「谁=多少」的排行。
+    """
+    df = pd.DataFrame({"title": ["甲", "乙", "丙"], "index": [10, 30, 20]})
+    text = data_tool.summarize(df)
+    assert "按 index 从高到低前 3：乙=30、丙=20、甲=10" in text

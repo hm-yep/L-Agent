@@ -9,7 +9,14 @@
 """
 
 import os
-import winreg
+import sys
+
+if sys.platform == "win32":
+    import winreg
+else:
+    # Linux / macOS 没有 Windows 注册表。这里必须条件导入：无条件 import
+    # 会让主程序在非 Windows 上连启动都失败（本模块在启动链路里被导入）。
+    winreg = None
 
 from framework import config
 from framework.utils import logger, human_size
@@ -132,6 +139,9 @@ class SearchEngine:
     # ------------------------------------------------------------
     def search_registry(self, app_name: str, exe_names):
         """查询注册表卸载信息与 App Paths，返回应用路径"""
+        if winreg is None:
+            # 非 Windows：没有注册表可查，直接用其它策略
+            return None
         keys = [
             (winreg.HKEY_LOCAL_MACHINE, config.REGISTRY_KEYS[0]),
             (winreg.HKEY_LOCAL_MACHINE, config.REGISTRY_KEYS[1]),

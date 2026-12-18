@@ -66,7 +66,7 @@ check("视觉配置测后恢复原值",
 check("搜索Key测后恢复原值",
       config.WEBSEARCH_API_KEY == before.get("websearch_key", ""))
 
-# 2.6 五个能力开关（工作台「当前开关」那五个按钮）：存进去就要读得回来。
+# 2.6 六个能力开关：界面上已不再提供开关，旧设置里存了 false 也必须常开。
 #     在临时 APPDATA 的子进程里跑，绝不写用户真实的设置文件。
 tmp3 = tempfile.mkdtemp(prefix="pet_settings_caps_")
 try:
@@ -77,8 +77,9 @@ try:
         "u.app_data_dir = lambda: r'%s'\n"
         "from framework import config\n"
         "config.save_user_settings(trajectory_enabled=False,\n"
-        "    preference_learning=False, evolution_enabled=False,\n"
-        "    plan_dag_enabled=False, effect_spec_strict=True)\n"
+        "    preference_learning=False, preference_llm=False,\n"
+        "    evolution_enabled=False, plan_dag_enabled=False,\n"
+        "    effect_spec_strict=False)\n"
         "config.apply_user_settings()\n"
         "print(json.dumps({a: getattr(config, a) for a in config.CAPABILITY_KEYS}))"
         % (PROJECT, tmp3)
@@ -87,12 +88,11 @@ try:
                          capture_output=True, text=True, timeout=60)
     if out.returncode == 0:
         flags = json.loads(out.stdout.strip().splitlines()[-1])
-        want = {"TRAJECTORY_ENABLED": False, "PREFERENCE_LEARNING": False,
-                "EVOLUTION_ENABLED": False, "PLAN_DAG_ENABLED": False,
-                "EFFECT_SPEC_STRICT": True}
-        check("五个能力开关持久化后读回一致", flags == want, str(flags))
+        check("六个能力开关一律常开（旧设置里的 false 不生效）",
+              all(flags.get(a) is True for a in flags) and len(flags) == 6,
+              str(flags))
     else:
-        check("五个能力开关持久化后读回一致", False,
+        check("六个能力开关一律常开（旧设置里的 false 不生效）", False,
               out.stderr.strip().splitlines()[-1] if out.stderr else "")
 finally:
     import shutil

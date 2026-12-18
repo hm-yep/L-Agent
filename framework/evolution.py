@@ -45,6 +45,15 @@ RULE_FAMILIES = frozenset({
     "user_undid", "action_timeout",
 })
 
+# 界面显示用的短标签：技术名留在盘上，人话摆给用户看（工作台与桌宠共用）
+FAMILY_LABELS = {
+    "search_too_broad": "搜索关键词太宽",
+    "doc_too_thin": "文档内容太薄",
+    "user_undid": "用户撤销了这一步",
+    "action_timeout": "动作执行超时",
+    "path_unreadable": "路径读不出来",
+}
+
 # 证据门槛 / 证据窗口 / 去重记忆上限 / 淘汰阈值
 _EVIDENCE_THRESHOLD = 2
 _MAX_EVIDENCE = 20
@@ -316,7 +325,8 @@ class RuleStore:
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.path)          # 原子替换，读侧永远看到完整文件
+        from framework.utils import safe_replace
+        safe_replace(tmp, self.path)        # 原子替换，读侧永远看到完整文件
 
     @staticmethod
     def _now(rules: dict) -> float:
@@ -540,14 +550,161 @@ class RuleStore:
             self._write(data)
             return True
 
+    def restore(self, rules) -> int:
+        """把另一台电脑导出的规则并进本机，返回新增条数。
+
+        规则 id 由「族 + 模式」确定性生成，所以同一条规则两台上算出来是
+        同一个 id：本机已有就整条跳过（保留本机的成效统计），只补真正
+        没见过的。未知规则族一律丢弃，避免外部文件污染 apply()。
+        """
+        incoming = []
+        seen = set()
+        for r in (rules or []):
+            if not isinstance(r, dict):
+                continue
+            family, pattern = r.get("family"), r.get("pattern")
+            if family not in RULE_FAMILIES or not isinstance(pattern, dict):
+                continue
+            rid = _rule_id(_group_key(family, pattern))
+            if rid not in seen:
+                seen.add(rid)
+                incoming.append((rid, family, dict(pattern), r))
+        if not incoming:
+            return 0
+        added = 0
+        with self._lock:
+            data = self._read()
+            now = self._now(data["rules"])
+            for rid, family, pattern, src in incoming:
+                if rid in data["rules"]:
+                    continue                 # 本机已学过：保留本机统计
+                ts = round(now + added * 1e-6, 6)
+                evidence = [str(e) for e in (src.get("evidence") or [])]
+                data["rules"][rid] = {
+                    "id": rid,
+                    "family": family,
+                    "pattern": pattern,
+                    "adjustment": dict(src.get("adjustment")
+                                       or _ADJUSTMENTS.get(family) or {}),
+                    "triggers": _as_int(src.get("triggers")),
+                    "successes": _as_int(src.get("successes")),
+                    "failures": _as_int(src.get("failures")),
+                    "confidence": (_as_float(src.get("confidence"))
+                                   or _confidence(src.get("successes"),
+                                                  src.get("failures"))),
+                    "enabled": bool(src.get("enabled", True)),
+                    "evidence": evidence[-_MAX_EVIDENCE:],
+                    "created_at": ts,
+                    "updated_at": ts,
+                    "disabled_reason": str(src.get("disabled_reason") or ""),
+                }
+                added += 1
+            if added:
+                self._cap(data["rules"])
+                self._write(data)
+        return added
+
     def clear(self):
+        """清空全部规则（设置界面的「忘记经验」用）"""
         with self._lock:
             self._write(self._empty())
+
+    # ---------- 提示词 ----------
+    def as_prompt(self, max_rules: int = None, max_chars: int = None,
+                  min_confidence: float = None) -> str:
+        """把有效规则翻成人话教训，供系统提示词的【经验】块使用（P2）。
+
+        为什么要有它：规则原本只作用于执行层（跳过动作 / 提高门槛），
+        模型自己看不到「上次为什么被打回」，于是同一个坑照踩不误。
+        这里按成功率排序、限条数、限总长，输出的是**软引导**；
+        硬拦截仍在执行层（apply()），两边各管一段，不互相替代。
+
+        返回空串 = 没有值得说的经验（调用方就不注入这个块）。
+        """
+        from framework import config
+        limit = int(max_rules if max_rules is not None
+                    else getattr(config, "EXPERIENCE_MAX_RULES", 8))
+        budget = int(max_chars if max_chars is not None
+                     else getattr(config, "EXPERIENCE_MAX_CHARS", 400))
+        floor = float(min_confidence if min_confidence is not None
+                      else getattr(config, "EXPERIENCE_MIN_CONFIDENCE", 0.5))
+        rules = [r for r in self.all()
+                 if r.get("enabled") and _as_float(r.get("confidence")) >= floor]
+        if not rules:
+            return ""
+        # 成功率高的先讲；同分看触发次数（见得多的更可信），再按 id 稳定排序
+        rules.sort(key=lambda r: (-_as_float(r.get("confidence")),
+                                  -_as_int(r.get("triggers")),
+                                  str(r.get("id") or "")))
+        lines, used = [], 0
+        for rule in rules:
+            if len(lines) >= max(1, limit):
+                break
+            line = rule_sentence(rule)
+            if not line:
+                continue
+            if lines and used + len(line) + 1 > budget:
+                break
+            lines.append(line)
+            used += len(line) + 1
+        return "\n".join("- " + line for line in lines)
 
 
 # ------------------------------------------------------------
 # 评测 / 文档用统计
 # ------------------------------------------------------------
+# 经验的人话模板：键是族名，值是「怎么避开」的一条教训。
+# 只输出规则里真实有的信息（动作名 / 文档类型 / 文件名），不凭空造数字。
+_RULE_TEMPLATES = {
+    "search_too_broad":
+        "联网搜索要写具体：补上时间、范围或数据口径，宽泛的词会被判成不对题",
+    "doc_too_thin":
+        "做 {doc_type} 时内容要写足：正文不少于 {min_slides} 页，每条要点写满一句解释",
+    "user_undid":
+        "{action} 这类动作用户曾反悔：先问一句再执行，别自动替他做",
+    "action_timeout":
+        "{action} 容易等太久：只试一次，超时就如实说明，别反复重试",
+    "path_unreadable":
+        "读「{basename}」这类文件前先用 list_dir 确认路径；读不出就换文件，别撞同一路径",
+}
+
+
+def rule_sentence(rule: dict) -> str:
+    """把一条规则翻成一句人话（不含绝对路径，不带用户原话）。"""
+    rule = rule if isinstance(rule, dict) else {}
+    family = str(rule.get("family") or "")
+    template = _RULE_TEMPLATES.get(family)
+    if not template:
+        return ""
+    pattern = rule.get("pattern") if isinstance(rule.get("pattern"), dict) else {}
+    adjustment = rule.get("adjustment") \
+        if isinstance(rule.get("adjustment"), dict) else {}
+    values = {
+        "doc_type": str(pattern.get("doc_type") or "PPT").upper()
+        if family == "doc_too_thin" else str(pattern.get("doc_type") or ""),
+        "action": _action_label(pattern.get("action")),
+        "min_slides": _as_int(adjustment.get("min_slides")) or 8,
+        "basename": str(pattern.get("basename") or "这类文件"),
+    }
+    try:
+        line = template.format(**values)
+    except (KeyError, IndexError, ValueError):
+        return ""
+    return line
+
+
+def _action_label(action) -> str:
+    """动作名翻成人话；`*` 表示「任何动作」。"""
+    mapping = {
+        "web_search": "联网搜索", "create_doc": "生成文档",
+        "read_doc": "读本机文件", "analyze_data": "分析表格",
+        "open_app": "打开应用", "screenshot": "截图",
+        "run_workflow": "跑工作流", "*": "自动执行",
+    }
+    name = str(action or "").strip()
+    return mapping.get(name, name or "这类操作")
+
+
 def summarize_rules(rules: list) -> dict:
     """规则列表 → 统计 dict（鲁棒：非 dict 条目跳过，空列表也给完整结构）。"""
     items = [r for r in rules if isinstance(r, dict)] \

@@ -64,6 +64,9 @@ def _reset(fw, monkeypatch):
     fw._turn_evidence = {}
     fw._busy = False
     fw._finish_done = False
+    fw._turn_action_counts = {}
+    fw._turn_sig_counts = {}
+    fw._followup_count = 0
     fw._plan = None
     fw._plan_done = 0
 

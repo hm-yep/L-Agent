@@ -383,13 +383,17 @@ def test_xlsx_round_trip(tmp_path):
     assert "1 个工作表" in res["note"]
 
 
-def test_image_is_not_this_layers_job(tmp_path):
-    """图片不进文本读取层：判据里就不认，避免把 base64 塞给模型。"""
+def test_image_is_not_text_read(tmp_path):
+    """图片不进文本读取层，但允许交给视觉模型：不把 base64 塞给文本模型。"""
     png = tmp_path / "shot.png"
     png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    from framework import file_reader as fr
     from framework.path_guard import check_read, kind_of
-    assert kind_of(png) == "unknown"
-    assert check_read(str(png))[0] == "deny"
+    assert kind_of(png) == "image"
+    assert check_read(str(png))[0] == "allow"
+    res = fr.read(str(png))
+    assert res["ok"] is False and "视觉模型" in res["note"]
+    assert not res["text"], "图片不许被当成文本读出来"
 
 
 # ------------------------------------------------------------ 批量读取预算 ----

@@ -21,6 +21,8 @@ _LOCK = threading.Lock()
 _PROC = None
 _QUEUE = None
 _READER = None
+_CONN = None      # 冻结环境：回环 socket 的连接（打包版不用 stdin/stdout）
+_RW = None        # 上面的连接包出来的一对读写流
 
 
 def _pump_stdout(proc: subprocess.Popen, q: "queue.Queue"):
@@ -32,22 +34,69 @@ def _pump_stdout(proc: subprocess.Popen, q: "queue.Queue"):
         q.put(None)
 
 
+def _pump_socket(q: "queue.Queue"):
+    """把回环连接上的响应行投递到队列；EOF 投 None。"""
+    try:
+        for raw in _RW:
+            q.put(raw)
+    except Exception:      # noqa: BLE001 连接断了按 EOF 处理
+        pass
+    finally:
+        q.put(None)
+
+
 def _spawn_worker():
-    global _PROC, _QUEUE, _READER
+    global _PROC, _QUEUE, _READER, _CONN, _RW
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    if getattr(sys, "frozen", False):
-        # PyInstaller 打包后：exe --rag-worker
-        cmd = [sys.executable, "--rag-worker"]
-    else:
-        cmd = [sys.executable, "-m", "framework.rag_worker"]
-    proc = subprocess.Popen(
-        cmd, cwd=root,
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        env=os.environ.copy(),   # 继承 HF_ENDPOINT 等
-    )
     q = queue.Queue()
-    reader = threading.Thread(target=_pump_stdout, args=(proc, q),
-                              daemon=True, name="rag-worker-reader")
+    if getattr(sys, "frozen", False):
+        import socket
+
+        # PyInstaller 打包后：exe --rag-worker <port>，协议走回环 socket。
+        # 窗口化 exe 没有 stdin/stdout（读写抛 OSError 22 并弹错误框），
+        # 所以不许再用管道，见 framework/rag_worker.py 顶部说明。
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(45)     # 子进程解包+连回来，超过这个时间就是起不来
+        port = listener.getsockname()[1]
+        proc = subprocess.Popen(
+            [sys.executable, "--rag-worker", str(port)],
+            cwd=root,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=os.environ.copy(),   # 继承 HF_ENDPOINT 等
+        )
+        try:
+            conn, _addr = listener.accept()
+        except Exception as e:      # noqa: BLE001 子进程没起来要说清是超时
+            try:
+                listener.close()
+                proc.kill()
+            except Exception:       # noqa: BLE001
+                pass
+            raise RuntimeError(
+                "RAG 子进程启动失败（45 秒内没有连回来，可能是缺少依赖）"
+            ) from e
+        finally:
+            try:
+                listener.close()
+            except Exception:       # noqa: BLE001
+                pass
+        _CONN = conn
+        _RW = conn.makefile("rwb")
+        reader = threading.Thread(target=_pump_socket, args=(q,),
+                                  daemon=True, name="rag-worker-reader")
+    else:
+        # 开发环境：python -m framework.rag_worker，仍用 stdin/stdout
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "framework.rag_worker"], cwd=root,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=os.environ.copy(),   # 继承 HF_ENDPOINT 等
+        )
+        reader = threading.Thread(target=_pump_stdout, args=(proc, q),
+                                  daemon=True, name="rag-worker-reader")
     reader.start()
     _PROC, _QUEUE, _READER = proc, q, reader
     logger.info("[RAG] 子进程已启动（与主进程原生库隔离）")
@@ -61,22 +110,42 @@ def _get_worker():
 
 
 def _drop_worker():
-    global _PROC, _QUEUE, _READER
+    global _PROC, _QUEUE, _READER, _CONN, _RW
+    try:
+        if _RW is not None:
+            _RW.close()
+        if _CONN is not None:
+            _CONN.close()
+    except Exception:  # noqa: BLE001
+        pass
     if _PROC is not None:
         try:
             _PROC.kill()
         except Exception:  # noqa: BLE001
             pass
         try:
-            _PROC.stdin.close()
-            _PROC.stdout.close()
+            if _PROC.stdin is not None:
+                _PROC.stdin.close()
+            if _PROC.stdout is not None:
+                _PROC.stdout.close()
         except Exception:  # noqa: BLE001
             pass
         try:
             _PROC.wait(timeout=5)
         except Exception:  # noqa: BLE001
             pass
-    _PROC, _QUEUE, _READER = None, None, None
+    _PROC, _QUEUE, _READER, _CONN, _RW = None, None, None, None, None
+
+
+def _write_request(line: str):
+    """把一行请求写出去：冻结环境走 socket，开发环境走子进程 stdin。"""
+    data = (line + "\n").encode("utf-8")
+    if _RW is not None:
+        _RW.write(data)
+        _RW.flush()
+        return
+    _PROC.stdin.write(data)
+    _PROC.stdin.flush()
 
 
 def _call(req: dict) -> dict:
@@ -87,9 +156,8 @@ def _call(req: dict) -> dict:
         for attempt in (1, 2):
             proc, q = _get_worker()
             try:
-                proc.stdin.write((req_line + "\n").encode("utf-8"))
-                proc.stdin.flush()
-            except (BrokenPipeError, OSError) as e:
+                _write_request(req_line)
+            except (BrokenPipeError, OSError, AttributeError) as e:
                 _drop_worker()
                 last_err = e
                 logger.warning(f"[RAG] 子进程管道断开（第 {attempt} 次），"

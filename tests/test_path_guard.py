@@ -74,9 +74,9 @@ def test_every_declared_allowed_ext_is_accepted(tmp_path):
         assert ok is True, f"{suffix} 应被放行：{reason}"
 
 
-@pytest.mark.parametrize("suffix", [".exe", ".dll", ".bin", ".so", ".7z", ".png"])
+@pytest.mark.parametrize("suffix", [".exe", ".dll", ".bin", ".so", ".7z"])
 def test_reject_extensions_not_in_the_format_table(tmp_path, suffix):
-    """不在格式表里的后缀（可执行/图片/私有压缩格式）直接 deny，连问都不问。"""
+    """不在格式表里的后缀（可执行/私有压缩格式）直接 deny，连问都不问。"""
     f = tmp_path / ("payload" + suffix)
     f.write_bytes(b"MZ\x00\x01")
     verdict, normalized, reason = path_guard.check_read(str(f))
@@ -405,13 +405,14 @@ def test_kind_of_follows_the_format_tables(tmp_path):
     """判据只有一张表：kind_of 的归类必须和分组常量一致，界面文案才不会各说各话。"""
     assert path_guard.ALLOWED_EXTS == (path_guard.TEXT_EXTS
                                        | path_guard.DOC_EXTS
-                                       | path_guard.ARCHIVE_EXTS)
+                                       | path_guard.ARCHIVE_EXTS
+                                       | path_guard.IMAGE_EXTS)
     expect = {
         "a.txt": "text", "b.cpp": "text", "c.ps1": "text", "d.md": "text",
         "e.docx": "office", "f.pptx": "office", "g.xlsx": "office",
         "h.doc": "legacy", "i.xls": "legacy", "j.ppt": "legacy",
         "k.pdf": "pdf", "l.zip": "archive", "m.tar.gz": "archive",
-        "n.exe": "unknown", "o.png": "unknown",
+        "n.exe": "unknown", "o.png": "image",
     }
     for name, kind in expect.items():
         f = tmp_path / name

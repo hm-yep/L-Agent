@@ -36,13 +36,40 @@ def check(name: str, ok: bool, detail: str = ""):
 
 
 def const_from_source(path: Path, name: str):
-    """从源码里静态取一个字符串常量的值，不 import 模块（避免拉起 Qt）。"""
+    """从源码里静态取一个字符串常量的值，不 import 模块（避免拉起 Qt）。
+
+    支持 `A = B + C` 这种由其它模块级常量拼出来的写法：提示词拆块后
+    （身份 / 格式 / 动作池 / 规则）源码里不再是一整段字面量，但拼出来的
+    文本仍然是同一份，检查口径不该跟着破碎。
+    """
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-                getattr(t, "id", "") == name for t in node.targets):
-            return ast.literal_eval(node.value)
-    return None
+    env = {}
+
+    def _resolve(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name) and node.id in env:
+            return env[node.id]
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return _resolve(node.left) + _resolve(node.right)
+        raise ValueError("不是可静态求值的字符串常量")
+
+    for _pass in range(2):      # 两趟：先收字面量，再拼引用
+        for node in tree.body:
+            if not isinstance(node, ast.Assign):
+                continue
+            try:
+                value = _resolve(node.value)
+            except (ValueError, TypeError):
+                try:
+                    value = ast.literal_eval(node.value)   # 元组 / 字典等字面量
+                except (ValueError, TypeError, SyntaxError):
+                    continue
+            for target in node.targets:
+                key = getattr(target, "id", "")
+                if key:
+                    env[key] = value
+    return env.get(name)
 
 
 DOC_NUMBER_FILES = (ROOT / "README.md", ROOT / "产品功能介绍.md",
@@ -203,7 +230,8 @@ def main() -> int:
     from framework import path_guard as pg
     check("格式判据只有一张表，能力文案是表的子集",
           pg.advertised_exts() <= pg.ALLOWED_EXTS
-          and "ALLOWED_EXTS = TEXT_EXTS | DOC_EXTS | ARCHIVE_EXTS" in guard_src,
+          and "ALLOWED_EXTS = TEXT_EXTS | DOC_EXTS | ARCHIVE_EXTS | IMAGE_EXTS"
+          in guard_src,
           f"文案多出的后缀：{pg.advertised_exts() - pg.ALLOWED_EXTS}")
     check("路径判定是三态且只有一个实现（老接口只做包装）",
           "def check_read(raw, grants=None)" in guard_src
@@ -282,10 +310,10 @@ def main() -> int:
           "showMaximized" in ws_src and "toggle_maximize" in ws_src)
     check("工作台记住尺寸与深浅色主题",
           "save_state" in ws_src and "_apply_theme" in ws_src)
-    check("工作台八个页面读真实数据（含本机访问与内嵌网页台）",
+    check("工作台六个页面读真实数据（偏好/规则合并为自我进化）",
           all(k in ws_src for k in
-              ("_refresh_prefs", "_refresh_rules", "_refresh_trace",
-               "_refresh_deliveries", "_refresh_chat", "_refresh_grants",
+              ("_refresh_evolve", "_refresh_trace",
+               "_refresh_deliveries", "_refresh_chat",
                "_refresh_web")))
     # 执行轨迹是工程面板（哈希链 / token / 失败率），不该占用户界面的导航位。
     # 它必须仍然能进，只是入口收进关于页——所以三件事一起查：导航跳过、
@@ -335,13 +363,17 @@ def main() -> int:
     html_src = (ROOT / "api" / "static" / "index.html").read_text(
         encoding="utf-8")
     srv_src = (ROOT / "api" / "server.py").read_text(encoding="utf-8")
-    check("工作台「新建对话」真清历史且保留长期记忆",
-          "def clear_history" in mem_src
-          and "memory.clear_history()" in ws_src
+    check("工作台「新建 / 删除对话」按会话隔离且不碰长期记忆",
+          "def new_session(self)" in mem_src
+          and "def delete_session(self, sid" in mem_src
+          and "memory.new_session()" in ws_src
           and "memory.clear()" not in ws_src)
-    check("更新按钮与退出菜单都有真实接线",
+    check("更新按钮与桌宠退出都有真实接线",
           "_open_repo" in ws_src and "upd_btn.clicked.connect" in ws_src
           and "quit_requested.connect(self.quit_app)" in pet_src)
+    # 顶行「文件/编辑/窗口/工具/帮助/关于」菜单栏已撤掉：操作都在顶栏与桌宠菜单里
+    check("工作台不再有顶行菜单栏",
+          "def _build_menu" not in ws_src and "menuBar().addMenu" not in ws_src)
     # 关于页的操作说明来自模块级 OPERATION_ROWS（唯一出处），不是 _refresh_about 里
     # 的文案——检查口径要跟着走，否则查的是已经不存在的旧结构。
     op_rows = const_from_source(ws_path, "OPERATION_ROWS") or ()
@@ -349,33 +381,30 @@ def main() -> int:
           "加号按钮" not in ws_src and "分支 / 访问级别" not in "".join(op_rows)
           and any("圆形发送按钮" in line for line in op_rows)
           and "for line in OPERATION_ROWS" in ws_src)
-    # 五个开关：界面 → Framework.set_capability → config 翻牌 + 落盘，一条链断在哪都算摆设
-    sw_rows = const_from_source(ws_path, "SWITCH_ROWS") or ()
+    # 六个能力不再给开关：出厂即常开，旧设置文件里的 false 也不再读回。
+    # 界面若又长出开关，或 config 又把旧值认回来，这组检查就会红。
     cap_keys = const_from_source(ROOT / "framework" / "config.py",
                                  "CAPABILITY_KEYS") or {}
     from framework import config as cfg_mod
-    check("关于页有七个可点开关且都对应真实 config 属性",
-          len(sw_rows) == 7 and all(hasattr(cfg_mod, a) for _, a, _ in sw_rows),
-          "行=%d" % len(sw_rows))
-    check("每个开关都能落盘（在 CAPABILITY_KEYS 里）",
-          all(a in cap_keys for _, a, _ in sw_rows),
-          "; ".join(a for _, a, _ in sw_rows if a not in cap_keys))
-    check("开关长成能按的样子而非只读标签",
-          'setObjectName("switchToggle")' in ws_src
-          and "btn.setCheckable(True)" in ws_src
-          and 'QLabel("开启")' not in ws_src and 'QLabel("关闭")' not in ws_src
-          and 'QPushButton#switchToggle:hover' in theme_src)
-    check("点击真的翻开关（走 clicked 不走 toggled）",
-          "btn.clicked.connect" in ws_src and "btn.toggled.connect" not in ws_src
-          and "self.fw.set_capability(attr, want)" in ws_src)
-    check("翻开关会建/撤子系统并落盘，失败会回滚",
+    check("六个能力在 config 里出厂即常开",
+          len(cap_keys) == 6
+          and all(hasattr(cfg_mod, a) and getattr(cfg_mod, a) is True
+                  for a in cap_keys),
+          "; ".join(a for a in cap_keys if getattr(cfg_mod, a, None) is not True))
+    check("老设置文件里的 false 不再读回（否则能力被永久关着且无处可开）",
+          "for attr in CAPABILITY_KEYS:" in config_src
+          and "globals()[attr] = True" in config_src)
+    check("关于页不再提供能力开关",
+          "SWITCH_ROWS" not in ws_src
+          and 'setObjectName("switchToggle")' not in ws_src
+          and "set_capability" not in ws_src)
+    check("主题里也没有留下开关的死样式",
+          "switchToggle" not in theme_src and "switchName" not in theme_src)
+    check("运行期建/撤子系统的接口仍在（set_capability）",
           "def set_capability" in core_src and "_open_capability" in core_src
-          and 'config.save_user_settings(**{key: bool(on)})' in core_src
-          and "setattr(self, slot, None)" in core_src
-          and "setattr(config, attr, old_flag)" in core_src)
-    check("开关状态下次启动读回，且「有没有存上」可判定",
-          "for attr, key in CAPABILITY_KEYS.items()" in config_src
-          and "def save_user_settings(**kwargs) -> bool:" in config_src
+          and "CAPABILITY_STORES" in core_src)
+    check("落盘函数返回 bool，失败与否可判定",
+          "def save_user_settings(**kwargs) -> bool:" in config_src
           and "return False" in config_src.split(
               "def save_user_settings", 1)[1].split(
                   "def load_user_settings", 1)[0])
@@ -390,13 +419,28 @@ def main() -> int:
           "def parse_llm_preferences" in pref_src
           and "needle not in corpus" in pref_src
           and "len(needle) < 4" in pref_src)
-    check("偏好默认不在界面展示，由 PREFERENCE_PANEL 开关控制",
-          "PREFERENCE_PANEL = False" in config_src
-          and "PREFERENCE_PANEL" in ws_src
-          and "self._prefs_body.setVisible(show)" in ws_src
-          and "self._prefs_hidden.setVisible(not show)" in ws_src)
-    check("偏好页来源列区分「规则命中 / 模型归纳」",
-          "模型归纳" in ws_src and "规则命中" in ws_src)
+    evolve_path = ROOT / "framework" / "evolve_memory.py"
+    evolve_src = evolve_path.read_text(encoding="utf-8") \
+        if evolve_path.exists() else ""
+    check("偏好与规则合并进「自我进化」页，且能导出/导入记忆",
+          '("evolve", "自我进化"' in ws_src
+          and "_build_evolve_page" in ws_src
+          and "import config, evolve_memory" in ws_src
+          and "evolve_memory.dump_to" in ws_src
+          and "evolve_memory.load_to" in ws_src
+          and "def dump_to" in evolve_src and "def load_to" in evolve_src
+          and "FORMAT = \"lingling-evolve-memory\"" in evolve_src)
+    # 记忆只在一处实现：桌宠菜单的「自我进化」直接落到工作台那一页，
+    # 不再各弹一个简化对话框；「修改文件」同理，并进聊天框的选文件
+    dlg_src = (ROOT / "ui" / "input_dialog.py").read_text(encoding="utf-8")
+    check("桌宠右键菜单的「自我进化」直接落到工作台那一页",
+          '_open_workspace_page("evolve")' in pet_src
+          and "_show_evolution" not in pet_src
+          and "修改文件（PPT/Word）" not in pet_src
+          and "document_picked" in dlg_src and "DOC_EDIT_EXTS" in dlg_src)
+    check("偏好与规则的来源列区分「规则命中 / 模型归纳 / 从别处导入」",
+          "模型归纳" in ws_src and "规则命中" in ws_src
+          and "从别处导入" in ws_src)
     check("大模型抽取异步且单飞，没配 Key 不投递",
           "def _maybe_llm_preferences" in core_src
           and "self._pref_llm_busy" in core_src
@@ -493,16 +537,16 @@ def main() -> int:
           and '"token": self.token' in anchor_src
           and '"port": self.port' in anchor_src
           and 'ANCHOR_FILE = "grant_anchor.json"' in anchor_src)
-    check("格式文案只有一个出处（判据表 → 提示词 / 工作台 / 文档）",
+    check("格式文案只有一个出处（判据表 → 提示词 / 文档）",
           "{READ_FORMATS}" in ai_src
           and '.replace("{READ_FORMATS}", describe_formats("、"))' in ai_src
-          and "describe_formats()" in ws_src
           and "txt/md/csv" not in (ROOT / "产品功能介绍.md").read_text(
               encoding="utf-8"))
-    check("工作台第 7 页本机访问存在且「全部撤销」真清空",
-          "(\"grants\", \"本机访问\"" in ws_src
-          and "_build_grants_page" in ws_src
+    check("本机访问页已撤掉，但「撤销授权」链路与入口仍在",
+          "(\"grants\", \"本机访问\"" not in ws_src
+          and "_build_grants_page" not in ws_src
           and "self.fw.revoke_grants()" in ws_src
+          and "撤销全部本机访问" in ws_src
           and "self.grant_service.revoke_all()" in core_src
           and "self.store.clear()" in svc_src)
     check("读取证据卡交代实际读了什么",
@@ -532,14 +576,15 @@ def main() -> int:
           and (ROOT / "docs" / "adr"
                / "0010-lora-as-main-chain-provider.md").exists()
           and "14 条断言" in quick_src
-          and "断言 13：偏好默认不展示" in quick_src
+          and "断言 13：自我进化页看得到全部记忆" in quick_src
           and "断言 14：本地微调模型接进主链路" in quick_src)
     check("能力评测的动作分类覆盖 restorable 新桶",
           'cov["restorable"]' in (ROOT / "tools" / "eval_tasks.py").read_text(
               encoding="utf-8"))
     check("网页台与桌面端合并：同一个 URL、同一份启动出处",
-          '("web", "网页调试台"' in ws_src
-          and "_build_web_page" in ws_src
+          # 内置网页不再是独立页签，而是对话页右侧可展开的一块面板
+          '("web", "网页调试台"' not in ws_src
+          and "_build_web_panel" in ws_src
           and "_try_init_web_view" in ws_src
           and "QWebEngineView" in ws_src
           and "self._web_base + \"/\"" in ws_src
@@ -671,10 +716,43 @@ def main() -> int:
           (ROOT / "docs" / "adr"
            / "0010-lora-as-main-chain-provider.md").read_text(encoding="utf-8"))
 
+    print("=== 跨平台 ===")
+    # README 写着「Windows / Linux 均直接启动」，而 winreg 曾是顶层 import：
+    # Linux 下主程序连启动都失败。现在只在函数内 / sys.platform 守卫下导入，
+    # 这条契约防止回归。
+    win_mods = {"winreg", "win32api", "win32con", "win32gui", "win32com",
+                "pywintypes", "msilib", "_winapi"}
+    offenders = []
+    for p in ROOT.rglob("*.py"):
+        if set(p.parts) & {".venv", "build", "dist", "tests", "tools",
+                           "__pycache__", "dist_voice"}:
+            continue
+        try:
+            tree = ast.parse(p.read_text(encoding="utf-8", errors="replace"))
+        except SyntaxError:
+            continue
+        for node in tree.body:          # 只看模块顶层，函数内导入是允许的
+            names = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                names = [node.module or ""]
+            for n in names:
+                if n.split(".")[0] in win_mods:
+                    offenders.append("%s:%d %s" % (p.relative_to(ROOT),
+                                                   node.lineno, n))
+    check("顶层没有 Windows 专属 import（Linux 才能启动）", not offenders,
+          "移到函数内或用 sys.platform 守卫：" + "；".join(offenders))
+
     print("=== 文档口径 ===")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     check("README 不再使用过时的 119 项数字", "119 项" not in readme)
     check("README 不再写「约 95%」自评", "约 95%" not in readme)
+    product_doc = (ROOT / "产品功能介绍.md").read_text(encoding="utf-8")
+    # 自评加权分（曾经写 88.68%）是可自己给自己打分的数字，没有任何外部依据，
+    # 留着只会被读成测量结果。已经删掉，不许悄悄写回来。
+    check("产品文档不再给自评打加权总分",
+          "88.68" not in product_doc and "加权 88" not in product_doc)
     # 三份文档只互相比对，挡不住「一起写错」：它们曾经同时写着 514 passed，
     # 真实早就是 525，契约照样全绿。现在把数字钉到一次真实的 pytest 收集结果上。
     collected, err = pytest_collected()
@@ -692,12 +770,22 @@ def main() -> int:
           collected is not None and len(sums) == 1 and sums == {collected},
           f"文档合计 {sorted(sums)} 条，真实收集 {collected} 条"
           + (f"，{err}" if err else ""))
+    # 头条数字最容易被忘掉：README 首屏曾经写着「649 tests · 111 contract
+    # checks」，而正文与真实值早就是 899 / 113。首屏与正文从此一起钉死。
+    phrase = sorted(phrases)[0] if len(phrases) == 1 else ""
+    readme_head = readme.split("## 架构分层")[0]
+    check("README 首屏摘要写着与正文同一组 pytest 数字",
+          bool(phrase) and phrase in readme_head,
+          "首屏摘要缺「%s」或与正文不一致" % (phrase or "N passed / M skipped"))
 
     total = len(RESULTS)
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     # 契约条数不进 RESULTS：否则每加一条检查都要同时把「N/N」改成 N+1，
     # 改漏一次就是文档在骗人。这里拿本次真实条数直接对三份文档。
     stale = docs_with_stale_contract_count(total)
+    # 首屏摘要也属于"文档里的契约条数"：曾经写着 111 而真实是 113。
+    if "%d contract checks" % total not in readme_head:
+        stale.append("README.md 首屏摘要「%d contract checks」" % total)
     print("  [%s] 三份文档的契约条数写着真实条数 %d/%d（本条不计入条数）"
           % ("PASS" if not stale else "FAIL", total, total))
     print(f"\n结果: {passed}/{total} 通过")

@@ -47,12 +47,13 @@ LEGACY_EXTS = {".doc", ".xls", ".ppt"}
 PDF_EXTS = {".pdf"}
 # 压缩包：标准库能开的（列条目 + 读里面的文本成员，成员再过一次本表与敏感判定）
 ARCHIVE_EXTS = {".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz"}
-# 图片不进这张表：那是视觉模型的活（see_screen / 后续 read_image），不是文本抽取
+# 图片：不进文本抽取，交给视觉模型（core 的 read_doc 遇到图片会转给视觉链路）
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif"}
 
 DOC_EXTS = OFFICE_EXTS | LEGACY_EXTS | PDF_EXTS
 
 # 允许读取的后缀全集（旧名字保留：契约与单测按这张表逐个验「写了就真能读」）
-ALLOWED_EXTS = TEXT_EXTS | DOC_EXTS | ARCHIVE_EXTS
+ALLOWED_EXTS = TEXT_EXTS | DOC_EXTS | ARCHIVE_EXTS | IMAGE_EXTS
 
 
 # 路径中包含这些目录名即拒绝（大小写不敏感）。
@@ -121,7 +122,7 @@ def is_sensitive(path: Path) -> bool:
 
 
 def kind_of(path: Path) -> str:
-    """这条路径按什么方式读：dir / archive / pdf / legacy / office / text / unknown。"""
+    """这条路径按什么方式读：dir / archive / pdf / legacy / office / image / text / unknown。"""
     if path.is_dir():
         return "dir"
     name = path.name.lower()
@@ -134,6 +135,8 @@ def kind_of(path: Path) -> str:
         return "legacy"
     if ext in OFFICE_EXTS:
         return "office"
+    if ext in IMAGE_EXTS:
+        return "image"      # 视觉链路读，不走文本抽取
     if ext in TEXT_EXTS or name in TEXT_NAMES or not ext:
         # 没后缀的按文本试一次，内容里若有 NUL 字节，file_reader 会拒
         return "text"
@@ -216,6 +219,7 @@ FORMAT_GROUPS = (
     ("文档", (".docx", ".pptx", ".xlsx", ".pdf")),
     ("老格式", (".doc", ".xls")),
     ("压缩包", (".zip", ".tar.gz")),
+    ("图片（交给视觉模型）", (".png", ".jpg", ".jpeg")),
     ("文件夹本身（列一层）", ()),
 )
 

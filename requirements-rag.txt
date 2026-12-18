@@ -1,7 +1,10 @@
-# 可选：本地知识库 RAG（api/ 的 /ingest/* 与 /chat?use_rag=true）
+# 可选：把内置知识库升级为 Chroma + BGE 向量检索
 #   pip install -r requirements-rag.txt
+# 不装也能用：framework/rag_engine.py 内置纯标准库索引（字符 n-gram + TF-IDF），
+# 装好即用、不下载模型。装了本文件且嵌入模型已缓存时自动启用向量检索；
+# 想强制下载/强制用向量库：设 LINGLING_RAG_BACKEND=chroma。
 # 注意：sentence-transformers 会连带安装 torch 与 BGE 中文嵌入模型，
-# 首次运行还需下载权重，体积以 GB 计。桌面主链路不依赖本组。
+# 首次运行还需下载权重，体积以 GB 计。
 -r requirements-api.txt
 
 langchain>=0.2,<0.4

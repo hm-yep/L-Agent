@@ -24,8 +24,11 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QFont
 
 # ---- 字体栈（Qt QSS 的 font-family 值）----------------------------------
+# 顺序：Inter（2025-2026 工具类产品的通行 UI 字体，装了就用）→ Windows 11 的
+# Segoe UI Variable（小字号更清晰）→ Segoe UI → 中文黑体族。CJK 字形由后面
+# 的中文字体逐字回退，西文与数字始终拿到最利落的字面。
 FONT_STACK = (
-    '"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", '
+    '"Segoe UI", "Inter", "Microsoft YaHei UI", "Microsoft YaHei", '
     '"DengXian", "Source Han Sans SC", "Noto Sans CJK SC", '
     '"PingFang SC", "Hiragino Sans GB", sans-serif'
 )
@@ -48,6 +51,9 @@ SZ = {
     "subtitle": 16,  # 区块小标题、品牌副标题
     "title": 17,    # 页面标题
     "brand": 15,    # 左侧品牌主标题（比页面标题小，靠字重突出）
+    # 21 号只给页面主标题用：和 12 号说明形成 2 倍落差，
+    # 这种「大标题 + 小字」的落差是纸品排印感的骨架，不是靠放大正文堆出来的
+    "display": 22,
 }
 
 # ---- 字重（QSS font-weight 用数字，Qt5 支持 100~900）--------------------
@@ -74,16 +80,24 @@ def enable_high_dpi() -> None:
 
 
 def app_font(point_size: int = None) -> QFont:
-    """构造应用级默认 QFont（界面字体栈，带抗锯齿提示）。"""
+    """构造应用级默认 QFont（界面字体栈，带抗锯齿提示）。
+
+    清晰度的两个关键：
+      * 西文先走 Segoe UI（Windows 上最锐的静态 UI 字体），中文再逐字回退到
+        微软雅黑 UI——把 Inter 放在最前面时，没装 Inter 的机器会落到可变字体
+        Segoe UI Variable，Qt5 渲染它是虚的；
+      * hinting 用 FullHinting：笔画对齐到像素栅格，小字号下不糊。
+    """
     f = QFont()
     families = [
-        "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei",
-        "DengXian", "Source Han Sans SC", "Noto Sans CJK SC",
-        "PingFang SC", "sans-serif",
+        "Segoe UI", "Inter", "Microsoft YaHei UI", "Microsoft YaHei",
+        "Segoe UI Variable Text", "DengXian", "Source Han Sans SC",
+        "Noto Sans CJK SC", "PingFang SC", "sans-serif",
     ]
     f.setFamilies(families)
     f.setPointSize(point_size or _APP_POINT_SIZE)
     f.setStyleStrategy(QFont.PreferAntialias)
+    f.setHintingPreference(QFont.PreferFullHinting)
     return f
 
 

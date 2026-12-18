@@ -100,6 +100,8 @@ class TrajectoryStore:
         self._turn_id = None
         self._seq = 0
         self._last_event_id = None
+        self._sum_sig = None       # 摘要缓存的有效性凭据：(mtime_ns, size)
+        self._sum_cache = None
         self._restore()
 
     # ---------- 内部 ----------
@@ -277,13 +279,25 @@ class TrajectoryStore:
         return True
 
     def summarize(self) -> dict:
+        """事件流的汇总读数（工作台每 4 秒问一次）。
+
+        文件没变就复用上一次的答案：这份 JSONL 是 append-only 的，「没变化」
+        才是常态；而全量读+解析 5000 行要 18ms，每 4 秒在 UI 线程上白花这
+        18ms，用户感到的就是一下一下的顿挫——轨迹越攒越多越明显。有效性凭
+        (mtime, size)，写一行就会变，不会读到旧值。
+        """
+        sig = self._file_sig()
+        if self._sum_cache is not None and sig == self._sum_sig:
+            cached = dict(self._sum_cache)
+            cached["kinds"] = dict(self._sum_cache["kinds"])
+            return cached
         rows = self._read_raw()
         kinds = {}
         for e in rows:
             kinds[e.get("kind", "?")] = kinds.get(e.get("kind", "?"), 0) + 1
         actions = kinds.get("action", 0)
         failures = kinds.get("failure", 0)
-        return {
+        result = {
             "events": len(rows),
             "turns": kinds.get("turn_start", 0),
             "actions": actions,
@@ -294,6 +308,18 @@ class TrajectoryStore:
             "chain_ok": self.chain_ok(rows),
             "kinds": kinds,
         }
+        self._sum_sig, self._sum_cache = sig, result
+        cached = dict(result)
+        cached["kinds"] = dict(kinds)
+        return cached
+
+    def _file_sig(self):
+        """文件身份（修改时间 + 大小）；文件不存在返回 None。"""
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
 
     def clear(self):
         with self._lock:

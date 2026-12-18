@@ -91,6 +91,8 @@ PARAM_ALIASES = {
     "index":    ["index", "no", "number", "id", "序号", "编号"],
     # 联网检索 / 读文档 / 工作流
     "query":    ["query", "keyword", "search", "搜索词", "关键词", "问题", "查询"],
+    "count":    ["count", "limit", "num", "条数", "数量"],
+    "steps":    ["steps", "plan", "步骤", "计划步骤"],
     "name":     ["name", "workflow", "template", "模板", "工作流"],
     "skill":    ["skill", "skill_name", "技能", "技能名", "name"],
     # 改写指令（edit_doc）：模型常把「怎么改」写成 content / 要求 / 指令

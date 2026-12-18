@@ -23,48 +23,104 @@
 # skill 为 True 表示允许进 SKILL_SAFE（重放零模型调用）
 ACTION_SPECS = {
     # ---- 桌面表现 ----
-    "show_bubble":  {"params": ["text"],   "effect": "no_effect", "skill": False, "desc": "说一句话"},
-    "think":        {"params": [],        "effect": "no_effect", "skill": False, "desc": "切思考姿态"},
-    "idle":         {"params": [],        "effect": "no_effect", "skill": False, "desc": "回待机姿态"},
-    "jump":         {"params": [],        "effect": "no_effect", "skill": False, "desc": "跳一下"},
-    "move_to":      {"params": ["anchor"],"effect": "no_effect", "skill": False, "desc": "移动到锚点"},
-    "show_card":    {"params": ["title"], "effect": "no_effect", "skill": False, "desc": "显示结果卡片"},
-    "search_app":   {"params": ["app"],   "effect": "no_effect", "skill": False, "desc": "查找本机应用"},
-    "open_app":     {"params": ["app"],   "effect": "blind",     "skill": True,  "desc": "打开应用"},
-    "screenshot":   {"params": [],        "effect": "blind",     "skill": True,  "desc": "截图并让用户选位置"},
-    "set_volume":   {"params": ["volume"],"effect": "reversible","skill": True,  "desc": "调系统音量"},
+    "show_bubble":  {"params": ["text"],   "effect": "no_effect", "skill": False,
+                     "desc": "把要说的话显示给用户。所有回答、闲聊、讲题、说明都用它；"
+                             "别用它替代该做的工具动作（说了「这就打开」就必须真的 open_app）"},
+    "think":        {"params": [],        "effect": "no_effect", "skill": False,
+                     "desc": "切到思考姿态（纯表演）。只在需要停顿示意时用，不产生任何结果"},
+    "idle":         {"params": [],        "effect": "no_effect", "skill": False,
+                     "desc": "回待机姿态（纯表演）。任务结束时系统会自己做，不必单独调用"},
+    "jump":         {"params": [],        "effect": "no_effect", "skill": False,
+                     "desc": "跳一下庆祝（纯表演）。动作真的做成后再跟一个即可，别单发"},
+    "move_to":      {"params": ["anchor"],"effect": "no_effect", "skill": False,
+                     "desc": "把角色移动到桌面某个锚点。仅当用户说「过来/挪到角落」这类才用"},
+    "show_card":    {"params": ["title"], "effect": "no_effect", "skill": False,
+                     "desc": "弹一张结果卡片（标题 + 一段正文 + 可选补充）。"
+                             "适合让用户扫一眼的清单/对比；长文与完整报告用 show_bubble 或 create_doc"},
+    "search_app":   {"params": ["app"],   "effect": "no_effect", "skill": False,
+                     "desc": "在本机查找某个应用装在哪里。用户只要知道位置时用；"
+                             "要真的打开请用 open_app"},
+    "open_app":     {"params": ["app"],   "effect": "blind",     "skill": True,
+                     "desc": "在本机打开一个应用。用户说「打开/启动 xx」时用；"
+                             "只问「在哪」不要用，改用 search_app"},
+    "screenshot":   {"params": [],        "effect": "blind",     "skill": True,
+                     "desc": "截取当前屏幕并让用户选保存位置。用户说「截图/截屏」时用；"
+                             "问「屏幕上这个是什么/这报错什么意思」请用 see_screen"},
+    "set_volume":   {"params": ["volume"],"effect": "reversible","skill": True,
+                     "desc": "调节音量。不填 app 调系统总音量，填 app 只调该应用的声音；"
+                             "volume 必须是 0~100 的整数，不要越界"},
     # ---- 电源 ----
-    "shutdown":     {"params": [],        "effect": "blind",     "skill": False, "desc": "延时关机"},
-    "restart":      {"params": [],        "effect": "blind",     "skill": False, "desc": "延时重启"},
-    "lock":         {"params": [],        "effect": "blind",     "skill": False, "desc": "立即锁屏"},
-    "cancel_shutdown": {"params": [],     "effect": "no_effect", "skill": False, "desc": "取消待执行的关机"},
+    "shutdown":     {"params": [],        "effect": "blind",     "skill": False,
+                     "desc": "定时关机（默认 60 秒后，期间可取消）。只在用户明确说关机时用；"
+                             "锁屏请用 lock，不要用关机代替"},
+    "restart":      {"params": [],        "effect": "blind",     "skill": False,
+                     "desc": "定时重启。只在用户明确说重启时用"},
+    "lock":         {"params": [],        "effect": "blind",     "skill": False,
+                     "desc": "立即锁定屏幕（等同 Win+L）。只锁屏、不关机"},
+    "cancel_shutdown": {"params": [],     "effect": "no_effect", "skill": False,
+                     "desc": "取消已排定的关机/重启。用户说「取消关机/别关机了」时用"},
     # ---- 文档工厂 ----
     "create_doc":   {"params": ["doc_type"], "effect": "reversible", "skill": False,
-                     "desc": "生成 PPT/Word/Excel/PDF/网页报告"},
+                     "desc": "生成交付文件：PPT / Word / Excel / PDF / 网页报告。"
+                             "用户要「做份 PPT/写份报告/出个表格/生成 PDF」时用，"
+                             "content 必须写完整正文；只是聊两句不要用"},
     # ---- 视觉 / 记忆 / 规划 ----
-    "see_screen":   {"params": [],        "effect": "no_effect", "skill": False, "desc": "看屏幕并回答"},
+    "see_screen":   {"params": [],        "effect": "no_effect", "skill": False,
+                     "desc": "截屏后交给视觉模型「看」并回答。适合「我屏幕上是什么」"
+                             "「这个报错什么意思」；只想要一张图请用 screenshot"},
     "screen_locate": {"params": ["target"], "effect": "no_effect", "skill": False,
-                      "desc": "用传统 CV 在屏幕上定位控件候选框"},
-    "remember":     {"params": ["fact"],  "effect": "reversible","skill": True,  "desc": "记一条长期记忆"},
-    "show_plan":    {"params": [],        "effect": "no_effect", "skill": False, "desc": "出计划卡等确认"},
+                      "desc": "用传统 CV 在屏幕上定位控件候选框（只给坐标，不点击）。"
+                              "用户问「那个按钮在哪 / 帮我找到 xx 输入框」时用"},
+    "remember":     {"params": ["fact"],  "effect": "reversible","skill": True,
+                     "desc": "把用户的重要信息写进长期记忆（偏好、称呼、习惯）。"
+                             "只记长期稳定的事，一次性任务要求不要记"},
+    "show_plan":    {"params": [],        "effect": "no_effect", "skill": False,
+                     "desc": "拟定多步计划并等用户确认。只在任务确实要多步（3~6 步）时用；"
+                             "一步能做完的事不要出计划，也不要在同一回复里直接开跑"},
     # ---- 事务台 ----
-    "remind":       {"params": ["text"],  "effect": "reversible","skill": True,  "desc": "加一条定时提醒"},
-    "todo_add":     {"params": ["text"],  "effect": "reversible","skill": True,  "desc": "加一条待办"},
-    "todo_done":    {"params": [],        "effect": "reversible","skill": True,  "desc": "划掉一条待办"},
-    "todo_list":    {"params": [],        "effect": "no_effect", "skill": False, "desc": "播报待办清单"},
+    "remind":       {"params": ["text"],  "effect": "reversible","skill": True,
+                     "desc": "加一条定时提醒。seconds 是延时秒数，换算必须准确；"
+                             "用户没说多久时用默认 1800 秒"},
+    "todo_add":     {"params": ["text"],  "effect": "reversible","skill": True,
+                     "desc": "往待办清单加一条。用户说「记个待办/别忘了 xx」时用"},
+    "todo_done":    {"params": [],        "effect": "reversible","skill": True,
+                     "desc": "划掉一条待办（index 从 1 起）。用户说「xx 做完了」时用；"
+                             "不确定是第几条先 todo_list"},
+    "todo_list":    {"params": [],        "effect": "no_effect", "skill": False,
+                     "desc": "播报当前待办清单。用户问「还有哪些事没做」时用"},
     # ---- 检索与分析 ----
-    "web_search":   {"params": ["query"], "effect": "no_effect", "skill": True,  "desc": "联网检索"},
-    "read_doc":     {"params": ["path"],  "effect": "no_effect", "skill": True,  "desc": "读本机文档"},
-    "list_dir":     {"params": ["path"],  "effect": "no_effect", "skill": True,  "desc": "列本机文件夹"},
+    "web_search":   {"params": ["query"], "effect": "no_effect", "skill": True,
+                     "desc": "联网检索最新资料。需要实时信息、调研、给报告找素材时用；"
+                             "本地文件里的内容用 read_doc，不要拿联网代替读本机文件"},
+    "read_doc":     {"params": ["path"],  "effect": "no_effect", "skill": True,
+                     "desc": "读本机文档的文字内容（Word/PDF/txt 等）。"
+                             "用户给的是表格（csv/xlsx）且要统计结论时用 analyze_data"},
+    "list_dir":     {"params": ["path"],  "effect": "no_effect", "skill": True,
+                     "desc": "列一个文件夹的一层内容（只列名字，不读内容）。"
+                             "不确定文件名、路径可能不对时先用它确认"},
     "edit_doc":     {"params": ["path", "instruction"], "effect": "restorable",
-                     "skill": False, "desc": "改写本机文档（改前先落副本，可还原）"},
-    "analyze_data": {"params": ["path"],  "effect": "reversible","skill": True,  "desc": "分析表格并出图"},
-    "work_log":     {"params": [],        "effect": "no_effect", "skill": False, "desc": "播报今日工作日志"},
-    "run_workflow": {"params": ["name"],  "effect": "blind",     "skill": False, "desc": "启动一键工作流"},
+                     "skill": False,
+                     "desc": "改写本机已有的 PPT/Word（原件不动，输出新文件）。"
+                             "用户明确说了要改哪个文件时才用，否则先问清楚"},
+    "analyze_data": {"params": ["path"],  "effect": "reversible","skill": True,
+                     "desc": "用 pandas 分析本机表格（csv/xlsx）：规模、缺失、合计、"
+                             "分组名次、相关性，并按数值列给出前 5 名明细，"
+                             "还可以出柱状/折线/饼图。"
+                             "用户要看数据结论、排名、趋势时用它。"
+                             "一次调用就同时产出文字结论和图表，"
+                             "【不要】对同一份表调第二次"},
+    "work_log":     {"params": [],        "effect": "no_effect", "skill": False,
+                     "desc": "播报今天替用户做过的事。用户问「你今天干了啥」时用"},
+    "run_workflow": {"params": ["name"],  "effect": "blind",     "skill": False,
+                     "desc": "启动预设的多步工作流（调研→整理→交付）。"
+                             "name 必须取自【工作流模板】；没有对应模板就自己分步做"},
     # ---- 后悔药 / 技能层 ----
-    "undo_last":    {"params": [],        "effect": "undo",      "skill": False, "desc": "撤销上一轮"},
-    "save_skill":   {"params": [],        "effect": "no_effect", "skill": False, "desc": "把上轮轨迹存成技能"},
-    "run_skill":    {"params": ["skill"], "effect": "reversible","skill": False, "desc": "零模型重放技能"},
+    "undo_last":    {"params": [],        "effect": "undo",      "skill": False,
+                     "desc": "撤销上一轮在本机做的改动（音量、待办、提醒、记忆、本轮生成的文件）"},
+    "save_skill":   {"params": [],        "effect": "no_effect", "skill": False,
+                     "desc": "把上一轮真做成过的动作序列存成可重放技能。用户说「存成技能/以后就这么做」时用"},
+    "run_skill":    {"params": ["skill"], "effect": "reversible","skill": False,
+                     "desc": "重放一条已学会的技能（零模型重放）。技能名取自【已学会的技能】"},
 }
 
 EFFECT_CLASSES = {"reversible", "restorable", "blind", "no_effect", "undo"}

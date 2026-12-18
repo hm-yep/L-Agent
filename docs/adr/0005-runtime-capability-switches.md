@@ -70,6 +70,8 @@ EVOLUTION_ENABLED   → self.rules       (framework.evolution.RuleStore)
 
 （2026-11-20 补记：`statChip` 这套胶囊样式后来随工作台底部的常驻指标一起撤掉了，只剩 `switchToggle` 在用——见 [ADR 0011 工作台底栏收敛](0011-workbench-bottom-bar.md)。「开关必须是可按的真按钮」这条结论不变。）
 
+（2026-12-16 补记：本文描述的六个界面开关已整体撤除——用户要求「直接默认全部打开」，关于页只留版本、数据与隐私，`SWITCH_ROWS` / `switchToggle` 样式一并删除；`apply_user_settings()` 改为对 `CAPABILITY_KEYS` 一律置 `True`，旧 `user_settings.json` 里存过的 `false` 不再读回。`Framework.set_capability()` 仍保留给程序内部建/撤子系统，本文关于「落盘失败要如实交代」「关只是停止新增、不删数据」的结论继续有效。）
+
 ## 怎么证明
 
 | 层次 | 手段 | 断言 |

@@ -58,10 +58,14 @@ class TestFileFilter:
         assert listed, flt
         assert listed <= allow, listed - allow
 
-    def test_no_all_files_escape_hatch(self):
-        """不提供「所有文件」：允许之外的后缀选了也过不了 path_guard。"""
-        assert "所有文件" not in file_picker.file_filter()
-        assert "*.exe" not in file_picker.file_filter()
+    def test_all_files_visible_by_default(self):
+        """「所有文件」必须是第一项（默认）。
+
+        只列受支持的后缀时，目录里绝大多数文件被隐藏，用户看到的界面就是
+        「只有一个文件夹能点」，以为选择器坏了。任意浏览优先，后缀校验交给
+        path_guard 在读取时明确拒绝。
+        """
+        assert file_picker.file_filter().split(";;")[0] == "所有文件 (*.*)"
 
     def test_has_document_and_table_groups(self):
         flt = file_picker.file_filter()

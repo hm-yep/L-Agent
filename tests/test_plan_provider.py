@@ -38,6 +38,9 @@ _APP = QApplication.instance() or QApplication([])
 @pytest.fixture
 def fw():
     f = Framework.instance()
+    # 别的用例可能在实例上打过 _start_ai_worker 的桩；实例属性优先于类属性，
+    # 留着会让这里对「类」打的桩完全失效（实证：单跑过、全量时 captured 为空）。
+    f.__dict__.pop("_start_ai_worker", None)
     f._plan = None
     f._plan_done = 0
     f._plan_done_at_round_start = 0

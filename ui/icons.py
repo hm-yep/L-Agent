@@ -109,6 +109,11 @@ _PATHS = {
     "arrow-up": '<line x1="12" y1="19" x2="12" y2="5"/>'
                 '<polyline points="5 12 12 5 19 12"/>',
     "chevron-down": '<polyline points="6 9 12 15 18 9"/>',
+    # 停止：粗描边方块（发送按钮加载中切换成它，再点即中断）。
+    # 不能用 fill="currentColor"：icon() 在外层统一写了 fill="none" stroke=颜色，
+    # 子元素写 currentColor 会渲染成透明/黑色，方块等于看不见。
+    "stop": '<rect x="7.5" y="7.5" width="9" height="9" rx="2" '
+            'fill="none" stroke-width="3"/>',
     "sparkle": '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/>'
                '<path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>',
     "settings": '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 '

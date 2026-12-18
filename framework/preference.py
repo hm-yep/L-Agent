@@ -448,6 +448,11 @@ def _describe(item: dict) -> str:
     return "%s：%s" % (label, vlabel)
 
 
+def describe_item(item: dict) -> str:
+    """把一条偏好翻成一句人话（界面与提示词共用同一份文案）。"""
+    return _describe(item) if isinstance(item, dict) else ""
+
+
 class PreferenceStore:
     """偏好存储：observe 落盘，行为方法实时从当前落盘状态读。"""
 
@@ -486,7 +491,8 @@ class PreferenceStore:
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.path)          # 原子替换，读侧永远看到完整文件
+        from framework.utils import safe_replace
+        safe_replace(tmp, self.path)        # 原子替换，读侧永远看到完整文件
 
     @staticmethod
     def _now(items: dict) -> float:
@@ -545,6 +551,49 @@ class PreferenceStore:
             data["items"] = items
             self._write(data)
             return [dict(items[k]) for k in changed if k in items]
+
+    def restore(self, specs) -> int:
+        """把另一台电脑导出的偏好并进本机，返回新增/改写的条数。
+
+        语义与「又在对话里听到同一条」一致：本机没有就新增，有不同结论就
+        覆盖；本机已是同样结论则原地不动，所以同一份文件导两次不会让
+        命中次数虚增。
+        """
+        items = []
+        for it in (specs or []):
+            if not isinstance(it, dict):
+                continue
+            key = str(it.get("key") or "").strip()
+            if not key or it.get("value") in (None, ""):
+                continue
+            items.append({
+                "key": key,
+                "value": it.get("value"),
+                "polarity": it.get("polarity") or "positive",
+                "confidence": it.get("confidence") or 0.7,
+                "match": str(it.get("match") or "")[:20],
+            })
+        if not items:
+            return 0
+        with self._lock:
+            data = self._read()
+            stored = data["items"]
+            fresh = []
+            for p in items:
+                cur = stored.get(p["key"])
+                if (isinstance(cur, dict)
+                        and cur.get("value") == p["value"]
+                        and cur.get("polarity") == p["polarity"]):
+                    continue                 # 本机结论一样：不重复累加
+                fresh.append(p)
+            if not fresh:
+                return 0
+            changed = _merge_items(
+                stored, fresh, source="import", source_turn="",
+                max_n=self._max_items(), now=self._now(stored))
+            data["items"] = stored
+            self._write(data)
+            return len(changed)
 
     # ---------- 读取（每次都从当前落盘状态读） ----------
     def get(self, key: str, default=None):

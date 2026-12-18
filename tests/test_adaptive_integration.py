@@ -49,6 +49,43 @@ def _ledger(text):
             "spots": [], "before": {}}
 
 
+def test_file_reference_wins_over_keyword_fallback(fw):
+    """点名了文件就按文件读：路径里的 pdf / 「截图」不算要做文档或截屏。
+
+    真 BUG：附件拼出的「读一下 "C:/…/简历.pdf"」被关键词兜底当成「要做 PDF」，
+    图片文件名带「屏幕截图」就被当成「要截屏」，用户看到话和动作对不上。
+    """
+    fw._current_user_text = '看下这个简历的含金量\n读一下 "C:/Users/x/王智德_简历.pdf"'
+    actions = fw._ensure_tool_intent([{"action": "show_bubble", "text": "遵命"}])
+    kinds = [a["action"] for a in actions]
+    assert "read_doc" in kinds
+    assert "create_doc" not in kinds and "screenshot" not in kinds, kinds
+    assert actions[-1]["path"].endswith("王智德_简历.pdf")
+
+    fw._current_user_text = ('由繁化简说下这个图片的内容\n'
+                             '读一下 "C:/Users/x/Pictures/屏幕截图 2026.png"')
+    actions = fw._ensure_tool_intent([{"action": "show_bubble", "text": "遵命"}])
+    kinds = [a["action"] for a in actions]
+    assert "read_doc" in kinds and "screenshot" not in kinds, kinds
+    assert actions[-1]["path"].endswith(".png")
+
+
+def test_table_attachment_goes_to_analyze_data(fw):
+    """表格附件仍然走 analyze_data，不被「读一下」硬读成文本。"""
+    fw._current_user_text = '算下这个表的合计\n分析一下 "C:/Users/x/销售.csv"'
+    actions = fw._ensure_tool_intent([{"action": "show_bubble", "text": "好"}])
+    assert [a["action"] for a in actions][-1] == "analyze_data"
+
+
+def test_action_step_detail_names_the_file(fw):
+    """思考过程要写清读的是哪份、生成的是什么，而不是只有动作名。"""
+    desc = fw._describe_action({"action": "read_doc", "path": "C:/a/简历.pdf"})
+    assert "读取资料" in desc and "简历.pdf" in desc
+    desc = fw._describe_action(
+        {"action": "create_doc", "doc_type": "ppt", "filename": "周报"})
+    assert "PPT" in desc and "周报" in desc
+
+
 def test_preference_is_discovered_without_being_asked(fw):
     """用户没说「记住」，只是聊了一句，偏好也要被发现并留证。"""
     fw._begin_turn("我喜欢深色 PPT")

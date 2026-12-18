@@ -494,4 +494,8 @@ def _read_inner(path: str, kind: str) -> dict:
         return read_office(str(p))
     if kind in ("text", "unknown"):
         return read_text(str(p))
+    if kind == "image":
+        # 单份图片由 core 转给视觉模型；批量读取里就如实说图片没读
+        return {"ok": False, "kind": "image", "text": "",
+                "note": "这是图片，要交给视觉模型看；批量读取暂不含图片"}
     return {"ok": False, "kind": kind, "text": "", "note": "这种格式还不支持"}

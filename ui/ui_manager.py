@@ -14,7 +14,7 @@ from PyQt5.QtGui import QColor, QFont, QPainter, QPixmap, QPainterPath, QTextDoc
 from PyQt5.QtWidgets import (
     QWidget, QLabel, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox,
     QCheckBox, QSystemTrayIcon, QMenu, QAction, QGraphicsOpacityEffect,
-    QGraphicsDropShadowEffect, QApplication, QSlider, QLineEdit,
+    QGraphicsDropShadowEffect, QApplication, QLineEdit,
     QScrollArea, QFrame, QLayout, QListWidget, QListWidgetItem, QStackedWidget,
 )
 
@@ -28,13 +28,12 @@ from .icons import icon, icon_label, pixmap
 # 漫画对话气泡
 # ============================================================
 class BubbleWidget(QWidget):
-    """角色头顶的漫画气泡：显示 3~4 秒后自动淡出，出现时带气泡音"""
+    """角色头顶的漫画气泡：显示 3~4 秒后自动淡出"""
 
     MAX_TEXT_WIDTH = theme.DIM["float_bubble_text_w"]   # 文本区最大宽度（超宽自动换行）
 
-    def __init__(self, parent=None, sound=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.sound = sound
         self.setWindowFlags(
             Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
         )
@@ -82,8 +81,6 @@ class BubbleWidget(QWidget):
         self._opacity.setOpacity(1.0)
         self.show()
         self.raise_()
-        if self.sound:
-            self.sound.play("bubble")
         self._hide_timer.start(self._duration_for(text))
 
     @staticmethod
@@ -188,14 +185,10 @@ class BubbleWidget(QWidget):
 # 信息卡片
 # ============================================================
 class InfoCardWidget(QWidget):
-    """搜索结果信息卡片：应用名称 + 完整路径 + 文件大小 + 关闭按钮
+    """搜索结果信息卡片：应用名称 + 完整路径 + 文件大小 + 关闭按钮"""
 
-    拉出卡片时播放"抽卡音 + 气泡音"（声音管理器可选传入）。
-    """
-
-    def __init__(self, parent=None, sound=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.sound = sound
         self.setWindowFlags(
             Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
         )
@@ -285,9 +278,6 @@ class InfoCardWidget(QWidget):
 
         self.show()
         self.raise_()
-        # 拉出卡片：抽卡音 + 气泡音
-        if self.sound:
-            self.sound.play("card")
         self._auto_timer.start(config.CARD_DURATION)
 
     def _resize_path(self, path: str):
@@ -331,27 +321,26 @@ class SettingsDialog(QWidget):
     personality_changed = pyqtSignal(str)
     autostart_changed = pyqtSignal(bool)
     proactive_changed = pyqtSignal(bool)
-    sound_changed = pyqtSignal(bool)
     doc_changed = pyqtSignal(bool)                  # 允许凌零创建文件
     pexels_key_changed = pyqtSignal(str)            # 图库 Key（联网配图）
     vision_config_changed = pyqtSignal(str, str, str)   # 视觉key/url/model
     websearch_key_changed = pyqtSignal(str)         # 搜索 Key（联网调研）
-    volume_changed = pyqtSignal(float)
     ai_config_changed = pyqtSignal(str, str, str)   # api_key, base_url, model
+    reasoning_changed = pyqtSignal(str)             # 推理等级 auto/low/medium/high
     test_ai_requested = pyqtSignal(str, str, str)   # 测试连接
     lora_config_changed = pyqtSignal(bool, str, str, str)  # 开关,基座,适配器,设备
     test_lora_requested = pyqtSignal(str, str, str)        # 测试本地微调加载
     exit_requested = pyqtSignal()
 
     # 桌面端对话框尺寸：够宽才放得下左导航 + 右内容，够高才一屏看完一页
-    DEFAULT_WIDTH = 880
-    DEFAULT_HEIGHT = 610
+    DEFAULT_WIDTH = 900
+    DEFAULT_HEIGHT = 620
     MIN_WIDTH = 720
     MIN_HEIGHT = 480
     SCREEN_MARGIN = 8            # 与屏幕边缘的最小间距
-    NAV_W = 172                  # 左侧分类导航宽度
-    NAV_ITEM_H = 38              # 导航项行高
-    FIELD_LABEL_W = 76           # 两栏字段行里左侧标签的固定宽度
+    NAV_W = 184                  # 左侧分类导航宽度
+    NAV_ITEM_H = 34              # 导航项行高
+    FIELD_LABEL_W = 72           # 两栏字段行里左侧标签的固定宽度
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -379,12 +368,20 @@ class SettingsDialog(QWidget):
         self._header = header
         header.installEventFilter(self)
         head = QHBoxLayout(header)
-        head.setContentsMargins(theme.SP["xxl"], theme.SP["m"],
+        head.setContentsMargins(theme.SP["xl"], theme.SP["m"],
                                 theme.SP["m"], theme.SP["m"])
         head.setSpacing(theme.SP["s"])
+        head_text = QVBoxLayout()
+        head_text.setContentsMargins(0, 0, 0, 0)
+        head_text.setSpacing(0)
         title = QLabel("设置")
         title.setObjectName("settingsHeading")
-        head.addWidget(title, 1)
+        head_text.addWidget(title)
+        # 副标题跟着左侧分类走，窗口标题区不再只是一句干巴巴的「设置」
+        self._header_sub = QLabel("云端模型、本机推理与使用偏好")
+        self._header_sub.setObjectName("settingsPageDesc")
+        head_text.addWidget(self._header_sub)
+        head.addLayout(head_text, 1)
         close_btn = QPushButton("×")
         close_btn.setObjectName("settingsClose")
         close_btn.setFixedSize(26, 26)
@@ -414,9 +411,24 @@ class SettingsDialog(QWidget):
 
         # ---- 页 1：云端模型 ----
         v = self._add_page("robot", "云端模型",
-                           "DeepSeek 接口：Key、地址与默认模型")
+                           "选一家、填上 Key 就能用；其余都收在「高级」里")
 
-        # API Key（可切换明文/密文）
+        # 进门先给一句话：现在用哪家、还差什么。不让用户在字段里猜。
+        self._ai_hint = QLabel()
+        self._ai_hint.setObjectName("settingsHint")
+        self._ai_hint.setWordWrap(True)
+        v.addWidget(self._ai_hint)
+
+        # ① 选一家（地址与模型名自动带出来）
+        self._provider = QComboBox()
+        for name in config.provider_names():
+            self._provider.addItem(config.PROVIDER_PRESETS[name]["label"], name)
+        _idx = self._provider.findData(config.ACTIVE_PROVIDER)
+        self._provider.setCurrentIndex(_idx if _idx >= 0 else 0)
+        self._field(v, "选一家", self._provider,
+                    "换一家不用记地址，下面会自动填好")
+
+        # ② 填 Key（本机服务不需要，占位提示会写明）
         self._api_key = QLineEdit()
         self._api_key.setEchoMode(QLineEdit.Password)
         self._api_key.setPlaceholderText("sk-xxxxxxxxxxxxxxxx")
@@ -426,25 +438,72 @@ class SettingsDialog(QWidget):
         self._eye.setFixedWidth(52)
         self._eye.setCheckable(True)
         self._eye.toggled.connect(self._toggle_key_visible)
+        self._api_key.textChanged.connect(self._update_ai_hint)
         key_row = QHBoxLayout()
         key_row.setSpacing(theme.SP["s"])
         key_row.addWidget(self._api_key, 1)
         key_row.addWidget(self._eye)
         self._field(v, "API Key", key_row)
 
-        # 接口地址
+        # ③ 高级：地址 / 模型 / 推理等级 / 备用档，默认收起。
+        # 常用的只有上面两步，这些是「要调才点开」的，不占主界面。
+        self._adv_btn = QPushButton("高级设置 ▾")
+        self._adv_btn.setObjectName("settingsAction")
+        self._adv_btn.setCheckable(True)
+        self._adv_btn.setCursor(Qt.PointingHandCursor)
+        self._adv_btn.toggled.connect(self._toggle_advanced)
+        adv_row = QHBoxLayout()
+        adv_row.setContentsMargins(self.FIELD_LABEL_W + theme.SP["m"], 0, 0, 0)
+        adv_row.addWidget(self._adv_btn)
+        adv_row.addStretch(1)
+        v.addLayout(adv_row)
+
+        self._adv = QWidget()
+        adv = QVBoxLayout(self._adv)
+        adv.setContentsMargins(0, 0, 0, 0)
+        adv.setSpacing(theme.SP["s"])
+        self._adv.setVisible(False)
+        v.addWidget(self._adv)
+
+        # 接口地址（选预设时自动填好，只有自定义才需要动）
         self._base_url = QLineEdit()
         self._base_url.setPlaceholderText("https://api.deepseek.com")
         self._base_url.setText(config.DEEPSEEK_BASE_URL)
-        self._field(v, "接口地址", self._base_url)
+        self._field(adv, "接口地址", self._base_url,
+                    "选预设时会自动填；只有「自定义」才需要手改")
 
         # 模型选择（下拉 + 可手输自定义）
         self._model = QComboBox()
         self._model.setEditable(True)
         self._model.addItems(config.DEEPSEEK_MODELS)
         self._model.setCurrentText(config.DEEPSEEK_MODEL)
-        self._field(v, "模型种类", self._model,
-                    "也可手输其它 OpenAI 兼容模型名")
+        self._model.currentTextChanged.connect(self._update_ai_hint)
+        self._field(adv, "模型", self._model, "可手输其它 OpenAI 兼容模型名")
+
+        # 推理等级：低/中/高会作为 reasoning_effort 发出去。官方 chat 模型
+        # 会忽略它，支持该参数的聚合网关（硅基流动 / OpenRouter 等）会按它
+        # 分配算力——所以标清「仅支持的模型生效」，不做成假开关。
+        self._reasoning = QComboBox()
+        for key, label in config.REASONING_EFFORTS:
+            self._reasoning.addItem(label, key)
+        idx = self._reasoning.findData(config.REASONING_EFFORT)
+        self._reasoning.setCurrentIndex(idx if idx >= 0 else 0)
+        self._field(adv, "推理等级", self._reasoning,
+                    "仅支持该参数的模型 / 网关生效；官方 chat 会忽略")
+
+        # 备用档（可选）：主档欠费/超时/Key 失效时自动换这家把话答完
+        self._fallback = QComboBox()
+        self._fallback.addItem("不启用（推荐先不填）", "")
+        for name in config.provider_names():
+            self._fallback.addItem(config.PROVIDER_PRESETS[name]["label"], name)
+        _fb = self._fallback.findData(config.FALLBACK_PROVIDER)
+        self._fallback.setCurrentIndex(_fb if _fb >= 0 else 0)
+        self._field(adv, "备用档", self._fallback,
+                    "可选：主模型不可用时自动换这家答完这一轮，不改你保存的选择")
+
+        # 控件齐了再接信号：切接入方式时把那一档已存的值填进来
+        self._provider.currentIndexChanged.connect(self._on_provider_changed)
+        self._update_ai_hint()
 
         # 测试连接 + 状态
         self._test_btn = QPushButton("测试连接")
@@ -557,22 +616,6 @@ class SettingsDialog(QWidget):
         self._websearch.setText(config.WEBSEARCH_API_KEY)
         self._field(v, "搜索 Key", self._websearch, "填了能联网查资料、做调研")
 
-        # ---- 页 5：声音 ----
-        v = self._add_page("music", "声音", "气泡音与抽卡音的音量")
-
-        self._sound = QCheckBox("音效（气泡音/抽卡音）")
-        self._sound.setChecked(config.SOUND_ENABLED)
-        self._sound.toggled.connect(self.sound_changed.emit)
-        self._toggle(v, self._sound)
-
-        self._volume = QSlider(Qt.Horizontal)
-        self._volume.setRange(0, 100)
-        self._volume.setValue(int(config.SOUND_VOLUME * 100))
-        self._volume.valueChanged.connect(
-            lambda v: self.volume_changed.emit(v / 100.0)
-        )
-        self._field(v, "音量", self._volume)
-
         # 导航与分页接上：切换分类只换右半边，窗口尺寸不变
         self._nav.currentRowChanged.connect(self._on_page_changed)
         self._nav.setCurrentRow(0)
@@ -583,8 +626,8 @@ class SettingsDialog(QWidget):
         footer.setObjectName("settingsFooter")
         self._footer = footer
         foot_box = QHBoxLayout(footer)
-        foot_box.setContentsMargins(theme.SP["xxl"], theme.SP["m"],
-                                    theme.SP["xxl"], theme.SP["m"])
+        foot_box.setContentsMargins(theme.SP["xl"], theme.SP["m"],
+                                    theme.SP["l"], theme.SP["m"])
         foot_box.setSpacing(theme.SP["s"])
         hint = QLabel("改动点保存后立即生效")
         hint.setObjectName("settingsHint")
@@ -628,9 +671,9 @@ class SettingsDialog(QWidget):
         page = QWidget()
         page.setObjectName("settingsPage")
         box = QVBoxLayout(page)
-        box.setContentsMargins(theme.SP["xxl"], theme.SP["l"],
-                               theme.SP["xxl"], theme.SP["l"])
-        box.setSpacing(theme.SP["s"])
+        box.setContentsMargins(theme.SP["xl"], theme.SP["l"],
+                               theme.SP["xl"], theme.SP["l"])
+        box.setSpacing(theme.SP["m"])
         d = QLabel(desc)
         d.setObjectName("settingsPageDesc")
         d.setWordWrap(True)
@@ -656,6 +699,9 @@ class SettingsDialog(QWidget):
         if row < 0 or row >= self._pages.count():
             return
         self._pages.setCurrentIndex(row)
+        item = self._nav.item(row)
+        if item is not None and hasattr(self, "_header_sub"):
+            self._header_sub.setText(item.text())
         page = self._pages.currentWidget()
         if isinstance(page, QScrollArea):
             page.verticalScrollBar().setValue(0)
@@ -771,6 +817,15 @@ class SettingsDialog(QWidget):
     def showEvent(self, event):
         """无论从右键菜单还是托盘打开，显示前都按当前内容重新量一次尺寸"""
         self._fit_to_content()
+        # 工作台聊天栏可以直接切模型；设置窗若还停在旧值，用户下次点一次
+        # 「保存」就会把刚切的模型顶回去。每次打开都对齐真实生效值。
+        try:
+            self._model.setCurrentText(config.DEEPSEEK_MODEL)
+            idx = self._reasoning.findData(config.REASONING_EFFORT)
+            if idx >= 0:
+                self._reasoning.setCurrentIndex(idx)
+        except Exception:  # noqa: BLE001 控件尚未建好时不该挡住开窗
+            pass
         super().showEvent(event)
 
     # ------------------------------------------------------------
@@ -815,6 +870,50 @@ class SettingsDialog(QWidget):
                 self._base_url.text().strip() or config.DEEPSEEK_BASE_URL,
                 self._model.currentText().strip() or config.DEEPSEEK_MODEL)
 
+    def _toggle_advanced(self, shown: bool):
+        """展开/收起高级设置：只改可见性与按钮文字，窗口尺寸不跳。"""
+        self._adv.setVisible(bool(shown))
+        self._adv_btn.setText("高级设置 ▴" if shown else "高级设置 ▾")
+
+    def _update_ai_hint(self, *_args):
+        """一句话说清「现在用哪家、还差什么」，不让用户在字段里猜。"""
+        if not hasattr(self, "_ai_hint"):
+            return
+        name = self._provider.currentData() or "custom"
+        prof = config.profile(name)
+        model = (self._model.currentText().strip()
+                 if hasattr(self, "_model") else "") or prof["model"]
+        if prof["no_key"]:
+            self._ai_hint.setText(
+                f"当前用「{prof['label']}」：本机服务不用填 Key，地址通就能聊。")
+        elif str(self._api_key.text()).strip():
+            self._ai_hint.setText(
+                f"当前用「{prof['label']}」· {model}；Key 已填，点「保存」生效。")
+        else:
+            self._ai_hint.setText(
+                f"还差一步：把「{prof['label']}」的 API Key 填到下面就能开始聊。")
+
+    def _on_provider_changed(self, _idx: int = 0):
+        """切接入方式：把这一档已存的值（没存过就用预设）填进输入框。
+
+        已经填过 Key 的档切回来仍然是原来那把 Key；换到没配过的新档，
+        输入框清空、地址换成预设——不让上一次的 Key 串到别家去。
+        """
+        name = self._provider.currentData() or "custom"
+        prof = config.profile(name)
+        self._base_url.setText(prof["base_url"])
+        self._api_key.setText(prof["api_key"])
+        self._model.clear()
+        self._model.addItems(prof["models"])
+        if prof["model"]:
+            self._model.setCurrentText(prof["model"])
+        self._api_key.setPlaceholderText(
+            "本机服务可留空" if prof["no_key"] else "sk-xxxxxxxxxxxxxxxx")
+        if name == "custom" and not prof["base_url"]:
+            # 自定义没有默认地址：直接展开高级区，别让用户到处找
+            self._adv_btn.setChecked(True)
+        self._update_ai_hint()
+
     def _on_test(self):
         """测试连接（结果由外部线程回调设置）"""
         key, url, model = self._current_ai_config()
@@ -840,8 +939,13 @@ class SettingsDialog(QWidget):
     def refresh_status(self, status_text: str):
         """打开设置时同步当前 AI 状态，以及聊天栏里刚切过的模型"""
         self._ai_status.setText(status_text)
-        if self._model.currentText() != config.DEEPSEEK_MODEL:
+        _idx = self._provider.findData(config.ACTIVE_PROVIDER)
+        if _idx >= 0 and _idx != self._provider.currentIndex():
+            # 会触发 _on_provider_changed，地址/Key/模型跟着这一档一起换
+            self._provider.setCurrentIndex(_idx)
+        elif self._model.currentText() != config.DEEPSEEK_MODEL:
             self._model.setCurrentText(config.DEEPSEEK_MODEL)
+        self._update_ai_hint()
 
     def refresh_lora_status(self, status_text: str):
         """打开设置时同步当前本地微调状态（只改文字，不动窗口尺寸）"""
@@ -859,8 +963,15 @@ class SettingsDialog(QWidget):
             self._vision_url.text().strip() or config.VISION_URL_DEFAULT,
             self._vision_model.text().strip() or config.VISION_MODEL_DEFAULT)
         self.websearch_key_changed.emit(self._websearch.text().strip())
-        self.sound_changed.emit(self._sound.isChecked())
-        self.volume_changed.emit(self._volume.value() / 100.0)
+        self.reasoning_changed.emit(self._reasoning.currentData() or "auto")
+        # 先把当前编辑的这一档存下来并激活，再广播 AI 配置——否则用设置窗口
+        # 换供应商后，下一句话仍会用旧档发出去。
+        _name = self._provider.currentData() or "custom"
+        config.save_profile(_name, self._base_url.text().strip(),
+                            self._api_key.text().strip(),
+                            self._model.currentText().strip())
+        config.activate_profile(_name)
+        config.set_fallback_profile(self._fallback.currentData() or "")
         self.ai_config_changed.emit(*self._current_ai_config())
         self.lora_config_changed.emit(
             self._lora_enabled.isChecked(),

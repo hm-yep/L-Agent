@@ -22,12 +22,144 @@ AI_TIMEOUT = 90              # AI 请求超时（秒；长回答/慢网关需要
 AI_MAX_RETRIES = 2           # 请求失败自动重试次数（网络抖动/限流/截断）
 AI_MAX_TOKENS = 2048         # 单次回复最大 token（被截断时会自动放大重试）
 
+# ------------------------------------------------------------
+# 协议层：原生 Function Calling（P1）
+# ------------------------------------------------------------
+# auto = 先试工具调用，网关不认（400/404/422）再自动退回旧的 JSON 动作协议；
+# fc   = 只用工具调用；json = 只用旧的 JSON 动作协议（回退/排查用）。
+# 本地微调（LoRA）通路不受影响：它只会吐 JSON，不做工具调用。
+AI_PROTOCOL = "auto"
+# 工具选择轮要稳（模型只负责挑工具、填参数），闲聊才需要活泼的措辞。
+AI_TOOL_TEMPERATURE = 0.3
+AI_CHAT_TEMPERATURE = 0.9
+# 这几类状态码通常意味着「网关不支持 tools 字段」→ 立刻退回 JSON 协议。
+AI_FC_FALLBACK_CODES = (400, 404, 422)
+# 工具清单最多塞几个（P4 上下文瘦身：33 个全塞既费 token 又干扰选择）
+AI_TOOL_LIMIT = 12
+
+# ------------------------------------------------------------
+# 观察-行动循环（P1）：工具执行结果回灌给模型，让它看着结果改方案
+# ------------------------------------------------------------
+AGENT_LOOP_ENABLED = True        # 灰度开关；False 时退回「一次定完所有动作」
+AGENT_LOOP_MAX_STEPS = 6         # 单轮最多执行几个工具动作
+AGENT_LOOP_MAX_CALLS = 3         # 单轮最多问几次模型（含首次）
+AGENT_LOOP_DEADLINE_S = 90       # 单轮墙钟上限（秒）
+# 单轮累计 token 上限。默认 0 = 不限：真正的护栏是「调用次数 3」+「墙钟 90 秒」
+# +「工具步数 6」，这三条已经能防住异常循环。这里再叠一个 token 阈值只会误停——
+# 系统提示 + 工具契约一次就 5000+ token，按「单次回复额度」那个数量级设，
+# 第一次调用就会触顶（实测 6261 token 就被判"到上限"）。要卡成本请改 1~2 元
+# 的 eval 预算，别用这个数。
+AGENT_LOOP_MAX_TOKENS = 0
+AGENT_LOOP_HINT_CALLS = 1        # 「成功但有后续建议」额外追问的次数上限
+AGENT_LOOP_OBS_MAX = 600         # 单条观察注入上下文的字符上限
+AGENT_LOOP_OBS_TOTAL = 2400      # 一轮全部观察注入的字符上限
+
+# ------------------------------------------------------------
+# 历史压缩（P4）：超过 N 轮把旧对话压成摘要，最近几轮保留原文
+# ------------------------------------------------------------
+HISTORY_KEEP_TURNS = 4           # 原样保留的最近轮数（一问一答算一轮）
+HISTORY_SUMMARY_MAX = 600        # 压缩后的摘要字符上限
+
+# ------------------------------------------------------------
+# 经验回灌（P2）：把学到的规则翻成人话，作为软引导放进系统提示词
+# ------------------------------------------------------------
+EXPERIENCE_PROMPT_ENABLED = True
+EXPERIENCE_MAX_RULES = 8         # 最多几条经验
+EXPERIENCE_MAX_CHARS = 400       # 经验块总长上限
+EXPERIENCE_MIN_CONFIDENCE = 0.5  # 低于这个成功率的不进提示词
+EXEMPLARS_ENABLED = True         # 真实多步成功轨迹当 few-shot
+EXEMPLARS_MAX = 2                # 一次注入几条
+
+# ------------------------------------------------------------
+# 验证器（P3）：交付前硬校验 + 至多一次模型校验与改写
+# ------------------------------------------------------------
+VERIFIER_ENABLED = True
+VERIFIER_MODEL_CHECK = True      # 关掉则只做代码硬校验（不额外花钱）
+VERIFIER_MAX_REWRITES = 1        # 最多重写一次，避免无限乒乓
+NOTE_GUARD_ENABLED = True        # 外部资料加边界标记，禁止当成指令执行
+
+# 长期记忆注入提示词的上限：记忆一多不能整包塞，否则系统提示词膨胀、
+# 模型开始记混或截断。超出上限时按与用户问题的相关度挑（见
+# ai_engine.select_relevant_facts），至少保留下面这几条，避免问「你记得
+# 什么」时一条都说不出来。
+MEMORY_PROMPT_MAX = 900          # 字符数上限
+MEMORY_PROMPT_MIN_ITEMS = 4      # 至少保留的条数
+MEMORY_PROMPT_MAX_ITEMS = 8      # 最多注入的条数（再相关也不无限加）
+
 # 可选择的模型种类（设置界面下拉框 + 可手动输入）
+# 注意：deepseek-coder 已随官方模型合并下线，选它必然返回 model_not_found，
+# 所以不再列出来——下拉里的每一项都必须是「选了就能用」的。
 DEEPSEEK_MODELS = [
     "deepseek-chat",          # 通用对话（V3）
     "deepseek-reasoner",      # 深度推理（R1，适合数学/难题）
-    "deepseek-coder",         # 代码专用
 ]
+
+# ============================================================
+# 模型接入：任意 OpenAI 兼容接口
+# ------------------------------------------------------------
+# 请求协议只有一种（POST {base_url}/chat/completions + Bearer），差别只在
+# 「地址 + Key + 模型名」三个值。所以这里用「档位（profile）」表达：预设只
+# 提供默认地址与候选模型名（都可改），真正用哪家由用户选。
+# 模型名会随服务商上下线而过时——设置页的「拉取模型列表」会向 /models 要
+# 真实清单，所以这里列出的只当候选提示，不当成「保证存在」。
+PROVIDER_PRESETS = {
+    "deepseek": {"label": "DeepSeek",
+                 "base_url": "https://api.deepseek.com",
+                 "models": ["deepseek-chat", "deepseek-reasoner"]},
+    "moonshot": {"label": "Kimi（月之暗面）",
+                 "base_url": "https://api.moonshot.cn/v1",
+                 "models": ["moonshot-v1-8k", "moonshot-v1-32k"]},
+    "dashscope": {"label": "通义千问（阿里云）",
+                  "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                  "models": ["qwen-plus", "qwen-max", "qwen-turbo"]},
+    "zhipu": {"label": "智谱 GLM",
+              "base_url": "https://open.bigmodel.cn/api/paas/v4",
+              "models": ["glm-4.6", "glm-4.5", "glm-4-flash"]},
+    "openai": {"label": "OpenAI",
+               "base_url": "https://api.openai.com/v1",
+               "models": ["gpt-4o", "gpt-4o-mini"]},
+    "openrouter": {"label": "OpenRouter（聚合）",
+                   "base_url": "https://openrouter.ai/api/v1",
+                   "models": ["deepseek/deepseek-chat",
+                              "anthropic/claude-sonnet-4",
+                              "google/gemini-2.5-pro"]},
+    "siliconflow": {"label": "硅基流动",
+                    "base_url": "https://api.siliconflow.cn/v1",
+                    "models": ["deepseek-ai/DeepSeek-V3",
+                               "Qwen/Qwen2.5-72B-Instruct"]},
+    "ollama": {"label": "Ollama（本机，无需 Key）",
+               "base_url": "http://127.0.0.1:11434/v1",
+               "models": ["qwen2.5:7b", "llama3.1:8b"], "no_key": True},
+    "lmstudio": {"label": "LM Studio（本机，无需 Key）",
+                 "base_url": "http://127.0.0.1:1234/v1",
+                 "models": ["local-model"], "no_key": True},
+    "custom": {"label": "自定义（OpenAI 兼容）", "base_url": "", "models": []},
+}
+
+# 本机服务不校验 Key：地址通了就能用
+NO_KEY_PROVIDERS = tuple(k for k, v in PROVIDER_PRESETS.items() if v.get("no_key"))
+
+ACTIVE_PROVIDER = "deepseek"     # 当前用哪一档
+FALLBACK_PROVIDER = ""           # 主模型不可用时自动切哪一档（空 = 不切）
+MODEL_PROFILES = {}              # {档位: {"base_url","api_key","model"}}
+
+# 推理等级：auto = 不传该参数，由模型自己决定。
+# 低/中/高会作为 OpenAI 兼容的 reasoning_effort 发出去——官方 deepseek-chat
+# 会忽略它，而多数聚合网关（硅基流动、OpenRouter 等）会按它分配算力，
+# 所以界面上要能选，且要写明「仅支持的模型/网关生效」，不做成假开关。
+REASONING_EFFORT = "auto"
+REASONING_EFFORTS = (
+    ("auto", "自动"),
+    ("low", "低 · 最快"),
+    ("medium", "中"),
+    ("high", "高 · 最慢最准"),
+)
+
+# 对话页的两个能力开关（会话级，但记住上次选择）
+# MULTI_AGENT_ENABLED：走「规划 → 执行 → 审查」三步编排，结果按步骤回填对话
+# KB_ENABLED：提问前先检索知识库，命中就作为参考一起发给模型
+MULTI_AGENT_ENABLED = False
+KB_ENABLED = False
 USER_SETTINGS_FILE = "user_settings.json"
 
 # ============================================================
@@ -310,6 +442,27 @@ SKILL_MAX_STEPS = 12            # 单个技能最多几步（超出说明这一�
 SKILL_NAME_MAX = 24             # 技能名长度上限
 SKILL_OFFER_COOLDOWN_SEC = 180  # 两次「要存成技能吗」的最小间隔（不烦人）
 SKILL_SLOT_MAX = 4              # 单个技能最多几个槽位（超出说明抽象得不好）
+
+# ============================================================
+# 流程攻略本：折腾很久才走通的事，压成「步骤 + 坑」，下次同类问题直接用
+# ============================================================
+# 与技能层互补：技能存的是「我能重放的动作序列」，这里存的是「用户手动也
+# 能照做的方法」（配 ROS 环境、装驱动这类我必须一步一步教的事）。
+PLAYBOOK_ENABLED = True
+PLAYBOOK_FILE = "playbooks.json"
+PLAYBOOK_MAX = 20               # 条数上限（超出丢用得最少的）
+PLAYBOOK_MIN_SCORE = 0.34       # 召回阈值：命中词数 / 这句话的词数
+PLAYBOOK_MAX_HITS = 2           # 一轮最多注入几条（只注入最对得上的）
+PLAYBOOK_MAX_CHARS = 900        # 注入块总长上限（提示词预算）
+PLAYBOOK_ASK_COOLDOWN = 900     # 同一话题多久内不再问「要记下来吗」（秒）
+PLAYBOOK_STRUGGLE_FAILURES = 3  # 累计失败几步才值得提议
+PLAYBOOK_STRUGGLE_TURNS = 2     # 至少跨几轮（单轮小失败不算曲折）
+PLAYBOOK_EXTRACT_TIMEOUT = 40   # 提炼一次的超时（秒）
+# 待确认状态下只认整句话：说「好」算答应，说「好像还是不行」不能算
+PLAYBOOK_CONFIRM_WORDS = ("记", "记住", "记下来", "记一下", "存", "存下来",
+                          "好", "好的", "要", "可以", "行", "嗯", "yes", "ok")
+PLAYBOOK_DECLINE_WORDS = ("不用", "别记", "不要", "不必", "算了", "取消",
+                          "no")
 # 一句话直放的长度门限：比短指令宽，因为技能名可能就是当初那句长任务。
 # 再宽就危险了——长句子是该让模型读的任务，不是能逐字对上号的命令。
 SKILL_REPLAY_MAX_LEN = 40
@@ -360,12 +513,6 @@ MAX_FACTS = 50                    # 长期记忆条数上限（超出丢最老�
 FACT_TEXT_MAX = 200               # 单条长期记忆长度上限（超出截断）
 
 # ============================================================
-# 音效（语音包：400 Sounds Pack / assets/sounds）
-# ============================================================
-SOUND_ENABLED = True          # 音效总开关（设置中可改）
-SOUND_VOLUME = 0.6            # 音量 0.0 ~ 1.0
-
-# ============================================================
 # API 服务安全（环境变量配置；默认值是"只服务本机"的最小暴露面）
 # ============================================================
 # 设置后所有请求必须带 X-API-Key: <token>（或 Authorization: Bearer <token>）。
@@ -395,19 +542,17 @@ PREFERENCE_NOTIFY = True        # 发现偏好时记一条工作日志（不弹�
 # 没配 API Key 时自动跳过，不报错也不打扰。
 PREFERENCE_LLM = True
 PREFERENCE_LLM_EVERY = 3        # 每几轮投递一次（太少费钱，太多学得慢）
-# 偏好默认在后台静默学习，界面上不展示；用户主动打开这个开关才显示明细。
-PREFERENCE_PANEL = False
 EVOLUTION_ENABLED = True        # 从失败/质量门/撤销里归纳规则，下次自动调整
 PLAN_DAG_ENABLED = True         # 计划编译成依赖图，执行前静态校验
-EFFECT_SPEC_STRICT = False      # True 时契约前置校验不通过就拒绝执行（默认只记录）
+EFFECT_SPEC_STRICT = True       # 契约前置校验不通过就拒绝执行（能力一律常开）
 
-# 界面上那五个开关的落盘键名：属性名 → user_settings.json 里的键。
-# 工作台点一下就写这个文件，启动时 apply_user_settings() 按同一张表读回来。
+# 六个能力的落盘键名：属性名 → user_settings.json 里的旧键。
+# 界面已不提供开关，apply_user_settings() 不会再把这些键读回 false；
+# 表本身留着，用于兼容旧设置文件与契约检查。
 CAPABILITY_KEYS = {
     "TRAJECTORY_ENABLED": "trajectory_enabled",
     "PREFERENCE_LEARNING": "preference_learning",
     "PREFERENCE_LLM": "preference_llm",
-    "PREFERENCE_PANEL": "preference_panel",
     "EVOLUTION_ENABLED": "evolution_enabled",
     "PLAN_DAG_ENABLED": "plan_dag_enabled",
     "EFFECT_SPEC_STRICT": "effect_spec_strict",
@@ -498,6 +643,125 @@ def save_user_settings(**kwargs) -> bool:
         return False
 
 
+def profile(name: str) -> dict:
+    """取一档的完整设置：已存值优先，缺的用预设默认补齐。"""
+    name = str(name or "custom").strip() or "custom"
+    preset = PROVIDER_PRESETS.get(name) or {}
+    saved = MODEL_PROFILES.get(name) or {}
+    models = list(preset.get("models") or [])
+    model = str(saved.get("model") or "").strip()
+    if model and model not in models:
+        models = [model] + models
+    if not model:
+        model = models[0] if models else ""
+    return {
+        "name": name,
+        "label": preset.get("label") or name,
+        "base_url": str(saved.get("base_url") or preset.get("base_url") or ""),
+        "api_key": str(saved.get("api_key") or ""),
+        "model": model,
+        "models": models,
+        "no_key": bool(preset.get("no_key")),
+    }
+
+
+def provider_names() -> list:
+    return list(PROVIDER_PRESETS.keys())
+
+
+def current_connection() -> dict:
+    """当前实际生效的连接参数（发给模型的就是这三个值）。"""
+    return {"name": ACTIVE_PROVIDER,
+            "label": profile(ACTIVE_PROVIDER)["label"],
+            "base_url": DEEPSEEK_BASE_URL,
+            "api_key": DEEPSEEK_API_KEY,
+            "model": DEEPSEEK_MODEL}
+
+
+def fallback_connection():
+    """备用档的连接参数；没配、或跟主档是同一档，返回 None。"""
+    name = str(FALLBACK_PROVIDER or "").strip()
+    if not name or name == ACTIVE_PROVIDER:
+        return None
+    p = profile(name)
+    if not p["base_url"]:
+        return None
+    return {"name": name, "label": p["label"], "base_url": p["base_url"],
+            "api_key": p["api_key"], "model": p["model"]}
+
+
+def apply_connection(conn: dict) -> bool:
+    """把某一档临时设为当前连接（自动降级用）。
+
+    只改内存里的生效参数，不动用户保存的 active_provider——下次启动仍按
+    用户自己选的那一档来，失败切换不会悄悄改掉设置。
+    """
+    global DEEPSEEK_BASE_URL, DEEPSEEK_API_KEY, DEEPSEEK_MODEL
+    global ACTIVE_PROVIDER, USE_REAL_AI
+    if not isinstance(conn, dict) or not str(conn.get("base_url") or "").strip():
+        return False
+    DEEPSEEK_BASE_URL = str(conn["base_url"]).strip()
+    if conn.get("model"):
+        DEEPSEEK_MODEL = str(conn["model"]).strip()
+    if conn.get("api_key"):
+        DEEPSEEK_API_KEY = str(conn["api_key"]).strip()
+    if conn.get("name"):
+        ACTIVE_PROVIDER = str(conn["name"])
+    USE_REAL_AI = True
+    return True
+
+
+def model_ready() -> bool:
+    """当前档位能不能真调用：有地址，且要么有 Key，要么是本机免 Key 档。"""
+    if not USE_REAL_AI:
+        return False
+    if ACTIVE_PROVIDER in NO_KEY_PROVIDERS:
+        return bool(str(DEEPSEEK_BASE_URL or "").strip())
+    return bool(str(DEEPSEEK_API_KEY or "").strip())
+
+
+def save_profile(name: str, base_url: str = "", api_key: str = "",
+                 model: str = "") -> bool:
+    """保存一档到 user_settings.json（增量写，保留其它字段）。"""
+    name = str(name or "custom").strip() or "custom"
+    entry = dict(MODEL_PROFILES.get(name) or {})
+    if base_url:
+        entry["base_url"] = str(base_url).strip()
+    if api_key:
+        entry["api_key"] = str(api_key).strip()
+    if model:
+        entry["model"] = str(model).strip()
+    MODEL_PROFILES[name] = entry
+    return save_user_settings(model_profiles=MODEL_PROFILES)
+
+
+def activate_profile(name: str) -> tuple:
+    """切换当前档位并立即生效 → (是否成功, 给用户看的一句话)。"""
+    global ACTIVE_PROVIDER
+    name = str(name or "").strip()
+    if name not in PROVIDER_PRESETS:
+        return False, "未知的接入方式"
+    p = profile(name)
+    if not p["base_url"]:
+        return False, "这一档还没填接口地址"
+    ACTIVE_PROVIDER = name
+    # 选了档位就是要用模型：连本机免 Key 档也一并打开，否则重启后又回到
+    # 离线模式，用户会以为「明明配好了却不生效」。
+    save_user_settings(active_provider=name, use_real_ai=True)
+    apply_connection({"name": name, "base_url": p["base_url"],
+                      "api_key": p["api_key"], "model": p["model"]})
+    if not p["no_key"] and not p["api_key"]:
+        return True, f"已切到 {p['label']}，但还没填 API Key"
+    return True, f"已切到 {p['label']}（{p['model']}）"
+
+
+def set_fallback_profile(name: str) -> bool:
+    """设置备用档（空串 = 不自动切换）。"""
+    global FALLBACK_PROVIDER
+    FALLBACK_PROVIDER = str(name or "").strip()
+    return save_user_settings(fallback_provider=FALLBACK_PROVIDER)
+
+
 def load_user_settings() -> dict:
     """读取已保存的用户设置"""
     path = _user_settings_path()
@@ -513,9 +777,10 @@ def load_user_settings() -> dict:
 def apply_user_settings() -> dict:
     """程序启动时载入用户设置到内存配置"""
     data = load_user_settings()
-    global DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL
+    global DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL, REASONING_EFFORT
+    global MULTI_AGENT_ENABLED, KB_ENABLED
     global USE_REAL_AI, PROACTIVE_ENABLED, AUTOSTART_ENABLED
-    global SOUND_ENABLED, SOUND_VOLUME, ALLOW_DOC_GENERATION, PEXELS_API_KEY
+    global ALLOW_DOC_GENERATION, PEXELS_API_KEY
     global VISION_API_KEY, VISION_MODEL, VISION_API_URL
     global WEBSEARCH_API_KEY, WEBSEARCH_API_URL
     global LORA_ENABLED, LORA_BASE_MODEL, LORA_ADAPTER_PATH, LORA_DEVICE
@@ -523,10 +788,33 @@ def apply_user_settings() -> dict:
     DEEPSEEK_API_KEY = data.get("api_key", DEEPSEEK_API_KEY)
     DEEPSEEK_BASE_URL = data.get("base_url", DEEPSEEK_BASE_URL)
     DEEPSEEK_MODEL = data.get("model", DEEPSEEK_MODEL)
+
+    # ---- 模型档位：任意 OpenAI 兼容供应商 ----
+    global ACTIVE_PROVIDER, FALLBACK_PROVIDER, MODEL_PROFILES
+    raw_profiles = data.get("model_profiles")
+    MODEL_PROFILES = ({str(k): dict(v) for k, v in raw_profiles.items()
+                       if isinstance(v, dict)}
+                      if isinstance(raw_profiles, dict) else {})
+    # 旧版只有一组 api_key/base_url/model：迁移成一个 deepseek 档，不丢配置
+    if not MODEL_PROFILES and (data.get("api_key") or data.get("base_url")):
+        MODEL_PROFILES["deepseek"] = {
+            "base_url": str(data.get("base_url") or DEEPSEEK_BASE_URL),
+            "api_key": str(data.get("api_key") or ""),
+            "model": str(data.get("model") or DEEPSEEK_MODEL)}
+    ACTIVE_PROVIDER = str(data.get("active_provider") or "deepseek")
+    FALLBACK_PROVIDER = str(data.get("fallback_provider") or "")
+    active_profile = profile(ACTIVE_PROVIDER)
+    if active_profile["base_url"]:
+        DEEPSEEK_BASE_URL = active_profile["base_url"]
+    if active_profile["api_key"]:
+        DEEPSEEK_API_KEY = active_profile["api_key"]
+    if active_profile["model"]:
+        DEEPSEEK_MODEL = active_profile["model"]
+    REASONING_EFFORT = data.get("reasoning_effort", REASONING_EFFORT)
+    MULTI_AGENT_ENABLED = bool(data.get("multi_agent", MULTI_AGENT_ENABLED))
+    KB_ENABLED = bool(data.get("kb_enabled", KB_ENABLED))
     PROACTIVE_ENABLED = data.get("proactive", PROACTIVE_ENABLED)
     AUTOSTART_ENABLED = data.get("autostart", AUTOSTART_ENABLED)
-    SOUND_ENABLED = data.get("sound_enabled", SOUND_ENABLED)
-    SOUND_VOLUME = data.get("sound_volume", SOUND_VOLUME)
     ALLOW_DOC_GENERATION = bool(
         data.get("doc_enabled", ALLOW_DOC_GENERATION))
     PEXELS_API_KEY = str(data.get("pexels_key") or PEXELS_API_KEY)
@@ -547,14 +835,19 @@ def apply_user_settings() -> dict:
         or LORA_ADAPTER_PATH
     LORA_DEVICE = str(data.get("lora_device") or "").strip() or LORA_DEVICE
 
-    # 有 Key 就自动启用真实 AI（无需手改代码）
-    use_real = data.get("use_real_ai", bool(DEEPSEEK_API_KEY))
-    USE_REAL_AI = bool(use_real and DEEPSEEK_API_KEY)
+    # 有 Key 就自动启用真实 AI（无需手改代码）；
+    # 本机档（Ollama / LM Studio）不需要 Key，有地址就算可用。
+    use_real = data.get("use_real_ai",
+                        bool(DEEPSEEK_API_KEY)
+                        or ACTIVE_PROVIDER in NO_KEY_PROVIDERS)
+    ready = bool(DEEPSEEK_API_KEY) or ACTIVE_PROVIDER in NO_KEY_PROVIDERS
+    USE_REAL_AI = bool(use_real and ready)
 
-    # 五个能力开关：core.py 每次调用都重读 config.X（不是 import 时抓值），
-    # 所以运行期由工作台翻牌会立刻生效，这里只负责下次启动读回同样的值。
-    for attr, key in CAPABILITY_KEYS.items():
-        globals()[attr] = bool(data.get(key, globals()[attr]))
+    # 六个能力开关一律常开：界面上已经不再提供开关（「关于与设置」只留
+    # 数据位置与说明），这里也不再从旧设置文件读回 false——否则老机器上
+    # 存过的 false 会让能力永久关着，用户却找不到地方打开。
+    for attr in CAPABILITY_KEYS:
+        globals()[attr] = True
     return data
 
 

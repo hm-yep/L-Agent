@@ -16,8 +16,8 @@
 import os
 import time
 
-from PyQt5.QtCore import QPointF, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QPainter, QPainterPath, QPixmap
+from PyQt5.QtCore import QEvent, QPointF, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPixmap
 from PyQt5.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QLineEdit, QLabel, QPushButton,
     QListWidget, QListWidgetItem, QGraphicsDropShadowEffect, QApplication,
@@ -155,6 +155,12 @@ class InputDialog(QWidget):
     history_requested = pyqtSignal()
     # 用户请求打开可最大化的主工作台窗口
     workspace_requested = pyqtSignal()
+    # 选中的是可以「改写」的文档（PPT / Word）：交给主程序进入修改流程
+    document_picked = pyqtSignal(str)
+
+    # 能改写的文档后缀：选中即进入「等待修改要求」，不再只是「读一下」
+    DOC_EDIT_EXTS = (".pptx", ".docx")
+    DEFAULT_PLACEHOLDER = "想让我做什么？回车发送～"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -202,14 +208,15 @@ class InputDialog(QWidget):
         try:
             from .icons import icon as _icon
             from PyQt5.QtCore import QSize as _QSize
-            self._pick_btn.setIcon(_icon("folder", theme.T("FLOAT_TEXT"), 14))
+            self._pick_btn.setIcon(_icon("file", theme.T("FLOAT_TEXT"), 14))
             self._pick_btn.setIconSize(_QSize(14, 14))
         except Exception:      # noqa: BLE001 图标失败不影响按钮功能
             self._pick_btn.setText("文件")
         self._pick_btn.setCursor(Qt.PointingHandCursor)
         self._pick_btn.setFocusPolicy(Qt.NoFocus)   # 不抢焦点，避免输入条失焦自关
         self._pick_btn.setFixedSize(INPUT_ROW_HEIGHT + 4, INPUT_ROW_HEIGHT)
-        self._pick_btn.setToolTip("选择本机文件（自动填好指令，回车发送）")
+        self._pick_btn.setToolTip(
+            "选择本机文件：PPT / Word 直接进入修改流程，其余文件自动填好读取指令")
         self._pick_btn.clicked.connect(self._pick_file)
         row.addWidget(self._pick_btn)
 
@@ -220,6 +227,8 @@ class InputDialog(QWidget):
         self._edit.setFixedHeight(INPUT_ROW_HEIGHT)
         self._edit.setMinimumWidth(INPUT_EDIT_MIN_W)
         self._edit.returnPressed.connect(self._on_submit)
+        # 在资源管理器复制文件后，直接在这个输入框 Ctrl+V 就能填好读文件指令
+        self._edit.installEventFilter(self)
         row.addWidget(self._edit, 1)
 
         # 发送按钮
@@ -274,6 +283,8 @@ class InputDialog(QWidget):
         """在角色上方弹出并聚焦"""
         self._place(pet_x, pet_y)
         self._edit.clear()
+        # 上一次选过 PPT/Word 留下的「要怎么改」提示，不能带到下一次
+        self._edit.setPlaceholderText(self.DEFAULT_PLACEHOLDER)
         self.show()
         self.raise_()
         self._edit.setFocus()
@@ -303,11 +314,15 @@ class InputDialog(QWidget):
     # 提交
     # ============================================================
     def _pick_file(self):
-        """弹系统文件框，把「读一下 "路径"」填进输入框。
+        """弹系统文件框；选到 PPT/Word 直接进入修改，其余文件填「读一下 路径」。
 
-        只填指令、不直接读文件：回车后仍然走 模型 → action_parser →
+        普通文件只填指令、不直接读：回车后仍然走 模型 → action_parser →
         path_guard → 授权卡 那条原路。光标停在末尾，用户可以继续补
         「总结要点」这类要求再发。
+
+        PPT/Word 是可改写的文档：选完就交给主程序进入「等待修改要求」，
+        输入框留给用户说怎么改（「每页加一条总结」）。「修改文件」这个
+        入口就从桌宠右键菜单收进了聊天框，改文件不用再翻菜单。
         """
         from . import file_picker
 
@@ -322,11 +337,53 @@ class InputDialog(QWidget):
         self.raise_()
         self.activateWindow()
         self._edit.setFocus()
-        text = file_picker.compose_command(path) if path else ""
+        if not path:
+            return
+        if os.path.splitext(path)[1].lower() in self.DOC_EDIT_EXTS:
+            self._edit.clear()
+            self._edit.setPlaceholderText("这份文档要怎么改？说一句就行～")
+            self.document_picked.emit(path)
+            return
+        text = file_picker.compose_command(path)
         if not text:
             return
         self._edit.setText(text)
         self._edit.setCursorPosition(len(text))
+
+    def eventFilter(self, obj, event):
+        """输入框里 Ctrl+V：剪贴板装的若是文件，就填好读文件指令。
+
+        剪贴板里不是文件（普通文字、网页内容）时不拦，交给 QLineEdit 默认
+        粘贴——全拦下来会变成「连文字都粘不进去」，比原来的问题更糟。
+        """
+        if (obj is getattr(self, "_edit", None)
+                and event.type() == QEvent.KeyPress
+                and event.matches(QKeySequence.Paste)):
+            if self._paste_files_as_command():
+                return True
+        return super().eventFilter(obj, event)
+
+    def _paste_files_as_command(self) -> str:
+        """把剪贴板里的本机文件拼成「读一下 "路径"」填进输入框。
+
+        多个文件用分号连成一句（输入框是单行的，不能换行）；没有文件返回
+        空串，调用方据此放行默认粘贴。
+        """
+        mime = QApplication.clipboard().mimeData()
+        paths = []
+        if mime is not None and mime.hasUrls():
+            for url in mime.urls():
+                path = url.toLocalFile()
+                if path and os.path.exists(path) and path not in paths:
+                    paths.append(path)
+        if not paths:
+            return ""
+        from . import file_picker
+
+        text = "；".join(file_picker.compose_command(p) for p in paths)
+        self._edit.setText(text)
+        self._edit.setCursorPosition(len(text))
+        return text
 
     def _on_submit(self):
         text = self._edit.text().strip()

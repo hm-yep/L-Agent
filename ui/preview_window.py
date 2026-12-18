@@ -20,7 +20,6 @@ from framework import config
 from framework.utils import logger
 from ui import theme
 from ui.sprite_manager import SpriteManager, POSES, EMOTIONS
-from ui.sound_manager import SoundManager
 from ui.ui_manager import BubbleWidget, InfoCardWidget
 from ui.input_dialog import InputDialog
 
@@ -150,10 +149,9 @@ class PreviewWindow(QWidget):
         self.sprite = SpriteManager(self)
         self.sprite.set_pose("idle")
 
-        # 用于组件预览的实例（同样带音效）
-        self.sound = SoundManager()
-        self.bubble = BubbleWidget(sound=self.sound)
-        self.card = InfoCardWidget(sound=self.sound)
+        # 用于组件预览的实例
+        self.bubble = BubbleWidget()
+        self.card = InfoCardWidget()
         self.input_box = InputDialog()
         self.input_box.command_submitted.connect(self._on_preview_command)
         # 预览窗是独立组件调试台：历史记录 / 工作台两条信号在这里没有接收者，

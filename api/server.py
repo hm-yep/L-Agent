@@ -114,11 +114,11 @@ _web_grants = GrantService()
 # 会话 sid -> (memory 起始索引, 最后访问时间)
 _sessions: dict = {}
 
-# RAG 与 Whisper 都是可选依赖，health 要如实反映，不能恒为 True。
-# 用 find_spec 而不是 try-import：voice_input.py 顶层只 import 标准库，
-# Whisper 是在子进程里延迟加载的，from-import 永远不会抛 ImportError，
-# 缺依赖时会一路走到含糊的 500「详见服务端日志」。
-_RAG_AVAILABLE = importlib.util.find_spec("langchain_chroma") is not None
+# 知识库现在有内置轻量索引（framework/rag_engine.py），不依赖可选包也能用；
+# 装了 requirements-rag.txt 且模型已缓存时自动升级为 Chroma + BGE。
+# `_RAG_AVAILABLE` 保留为运行时开关：子进程彻底起不来时健康检查要如实反映，
+# 测试也用它覆盖 503 分支。
+_RAG_AVAILABLE = True
 _VOICE_AVAILABLE = (
     importlib.util.find_spec("faster_whisper") is not None
     or importlib.util.find_spec("whisper") is not None
@@ -139,8 +139,7 @@ def _check_language(language: str) -> str:
 
 def _require_rag():
     if not _RAG_AVAILABLE:
-        raise HTTPException(
-            503, "知识库依赖未安装：pip install -r requirements-rag.txt")
+        raise HTTPException(503, "知识库子进程暂未就绪，请稍后重试")
 
 
 def _require_voice():

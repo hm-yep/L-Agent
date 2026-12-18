@@ -5,7 +5,46 @@ import logging
 import os
 import re
 import sys
+import time
 from logging.handlers import RotatingFileHandler
+
+_TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+
+def safe_replace(src: str, dst: str, attempts: int = 5) -> None:
+    """原子替换文件；Windows 上「被占用/拒绝访问」时重试几次。
+
+    Windows 的杀毒与索引服务会短暂锁住刚写出的临时文件，这时 os.replace
+    抛 WinError 5。以前一次失败就等于这次保存全丢（测试里表现为偶发红），
+    重试几轮基本都能过去。
+    """
+    last = None
+    for i in range(max(1, attempts)):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as e:       # WinError 5 / 32 都归到这里
+            last = e
+            time.sleep(0.05 * (i + 1))
+    raise last
+
+
+def text_terms(text: str) -> list:
+    """检索/匹配用的词项：英文数字按词，中文按字符二元组。
+
+    中文没有空格，按单字切会把「会议」「纪要」这种强搭配拆散；二元组既
+    保留词序信息，又不需要分词词典。知识库检索与长期记忆筛选共用这一份，
+    避免两处切词口径不一致。
+    """
+    text = (text or "").lower()
+    terms = _TOKEN_RE.findall(text)
+    for run in _CJK_RE.findall(text):
+        if len(run) == 1:
+            terms.append(run)
+        else:
+            terms.extend(run[i:i + 2] for i in range(len(run) - 1))
+    return terms
 
 
 # ------------------------------------------------------------

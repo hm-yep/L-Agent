@@ -205,7 +205,7 @@
     <label><input type="checkbox" id="use_search"> 联网搜索</label>
     <button id="readFileBtn" title="把输入框里的完整本机路径交给凌零读取（不在默认目录会先弹授权确认）"><svg class="ico"><use href="#i-folder"></use></svg>读本机文件</button>
     <button id="agentBtn" title="走 /agent/run，Planner → Executor → Reviewer（独立任务，不沿用会话上下文）"><svg class="ico"><use href="#i-robot"></use></svg>多智能体</button>
-    <button id="ingestBtn" title="往知识库写入文本（需要 RAG 依赖）"><svg class="ico"><use href="#i-book"></use></svg>入库</button>
+    <button id="ingestBtn" title="往知识库写入文本"><svg class="ico"><use href="#i-book"></use></svg>入库</button>
     <button id="newSessionBtn" title="开始新会话：本页不再带入之前的上下文（不删除本机聊天记录）"><svg class="ico"><use href="#i-broom"></use></svg>新会话</button>
   </div>
 </footer>
@@ -333,7 +333,7 @@ function applyCaps() {
     if (!ok) node.title = reason;
   };
   const needLlm = '需要服务端配置 DEEPSEEK_API_KEY';
-  const needRag = '需要 pip install -r requirements-rag.txt';
+  const needRag = '知识库子进程暂未就绪';
   const needSearch = '需要配置 WEBSEARCH_API_KEY，否则勾选也不会真正检索';
   const needVoice = '需要 pip install -r requirements-voice.txt';
   block($('input'), llm, needLlm);
@@ -351,7 +351,7 @@ function applyCaps() {
   const reasons = [];
   if (!CAPS.reachable) reasons.push('能力检测未通过：请在页首填写访问令牌后点「重新检测」');
   if (!CAPS.llm) reasons.push('模型 Key 未配置：对话 / 多智能体 / 语音对话需要 DEEPSEEK_API_KEY');
-  if (!CAPS.rag) reasons.push('知识库依赖未装：pip install -r requirements-rag.txt');
+  if (!CAPS.rag) reasons.push('知识库子进程未就绪：重启服务或看服务端日志');
   if (!CAPS.search) reasons.push('联网搜索未配置 Key：勾选也不会真正检索');
   if (!CAPS.voice) reasons.push('语音依赖未装：pip install -r requirements-voice.txt');
   $('statusLine').textContent = reasons.length
@@ -587,7 +587,7 @@ const ingestSource = document.getElementById('ingestSource');
 
 document.getElementById('ingestBtn').onclick = () => {
   if (!CAPS.reachable || !CAPS.rag) {
-    hint('知识库依赖未安装，无法入库：pip install -r requirements-rag.txt', false);
+    hint('知识库子进程暂未就绪，无法入库；重启服务后再试', false);
     return;
   }
   ingestText.value = '';

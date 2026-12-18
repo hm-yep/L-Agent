@@ -16,6 +16,9 @@ csv / tsv / xlsx / xlsm），其余交给 read_doc。老格式 .xls 故意不归
 """
 
 import os
+import tempfile
+import time
+from pathlib import Path
 
 from framework import path_guard
 
@@ -39,8 +42,10 @@ def allowed_exts() -> set:
 def file_filter() -> str:
     """QFileDialog 的过滤器串。
 
-    不提供「所有文件 (*)」：允许之外的后缀选了也过不了 path_guard，
-    让用户先选到、再被拒，比一开始就选不到更难受。
+    「所有文件」必须放在第一项（= 默认）：只列受支持的后缀时，目录里
+    绝大多数文件会被隐藏，用户看到的界面就是「只有一个文件夹可以点」，
+    以为选择器坏了。默认全可见，选到暂不支持的后缀由 path_guard 在读取
+    时给出明确拒绝，比「文件凭空消失」清楚得多。
     """
     allow = allowed_exts()
     parts = []
@@ -53,7 +58,7 @@ def file_filter() -> str:
     rest = sorted(allow - grouped)
     if rest:
         parts.append("其他 (%s)" % " ".join("*" + e for e in rest))
-    return ";;".join(parts)
+    return ";;".join(["所有文件 (*.*)"] + parts)
 
 
 def compose_command(path: str) -> str:
@@ -70,18 +75,63 @@ def compose_command(path: str) -> str:
     return '%s "%s"' % (verb, p)
 
 
-def pick_file(parent=None, start_dir: str = "") -> str:
-    """弹系统文件选择框，返回选中的绝对路径；取消返回空串。
-
-    起始目录默认落在 path_guard 的第一个允许根，用户不必从「此电脑」一层层点。
-    Qt 只在真正要弹窗时才导入，所以 file_filter / compose_command 可以在没有
-    QApplication 的环境里单测。
-    """
+def pick_files(parent=None, start_dir: str = "") -> list:
+    """弹系统文件选择框（可多选），返回选中的绝对路径列表；取消返回空列表。"""
     from PyQt5.QtWidgets import QFileDialog
 
     if not start_dir:
         roots = path_guard.allowed_roots()
         start_dir = str(roots[0]) if roots else ""
-    path, _ = QFileDialog.getOpenFileName(
+    paths, _ = QFileDialog.getOpenFileNames(
         parent, "选择要交给凌零的文件", start_dir, file_filter())
-    return path or ""
+    return [p for p in (paths or []) if p]
+
+
+def pick_file(parent=None, start_dir: str = "") -> str:
+    """单选版：只取第一个结果，其余调用点不用改。"""
+    picked = pick_files(parent, start_dir)
+    return picked[0] if picked else ""
+
+
+# 剪贴板位图（截图工具、浏览器「复制图片」、微信里复制的图）没有本地路径，
+# 先落成一个 png 再走「读一下」那条原路。放系统临时目录：它是 path_guard
+# 的白名单根之一；放应用数据目录反而会被敏感判定拦掉（DesktopPet 是禁区）。
+_PASTE_DIR = "lingling-paste"
+
+
+def save_clipboard_image(image) -> str:
+    """把剪贴板里的一张位图存成本机 png，返回绝对路径；没有图返回空串。
+
+    文件名保持 ASCII：中文名在个别视觉接口的 multipart 上传里会变成乱码。
+    """
+    try:
+        if image is None or image.isNull():
+            return ""
+        folder = Path(tempfile.gettempdir()) / _PASTE_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = "paste-%s" % time.strftime("%Y%m%d-%H%M%S")
+        path = folder / (stem + ".png")
+        seq = 1
+        while path.exists():
+            path = folder / ("%s-%d.png" % (stem, seq))
+            seq += 1
+        if not image.save(str(path), "PNG"):
+            return ""
+        return str(path)
+    except (OSError, ValueError):
+        return ""
+
+
+def clipboard_image_path() -> str:
+    """剪贴板里若只是一张位图（不是文件、不是文字），落盘后返回路径。
+
+    剪贴板里带本机文件时（资源管理器复制的图）由调用方走文件那条路，
+    这里直接返回空串，免得同一张图既当文件又当位图加两遍。
+    """
+    from PyQt5.QtWidgets import QApplication
+
+    clip = QApplication.clipboard()
+    mime = clip.mimeData()
+    if mime is None or mime.hasUrls() or not mime.hasImage():
+        return ""
+    return save_clipboard_image(clip.image())

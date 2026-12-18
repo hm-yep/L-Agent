@@ -19,14 +19,130 @@ from framework.utils import app_data_dir, logger
 
 
 class MemorySystem:
-    """对话记忆系统（JSON 持久化）"""
+    """对话记忆系统（JSON 持久化）
+
+    多会话：所有对话按「会话」分组存在同一个文件里，`self.history` 永远
+    指向当前会话的消息列表。工作台顶部可以新建 / 切换 / 删除会话；
+    长期记忆（facts）与偏好是全局的，不随会话走。
+    """
 
     def __init__(self):
-        self.history = []          # [{"role","content"}, ...]
+        self.history = []          # 当前会话的消息 [{"role","content"}, ...]
+        self._sessions = []        # [{"id","title","created","updated","messages"}]
+        self._current_id = ""
         self.preferences = {}      # {"city": "...", "interests": [...]}
         self.facts = []            # 长期记忆：用户明确让记住的事实（字符串）
         self._file = os.path.join(app_data_dir(), config.MEMORY_FILE)
         self.load()
+
+    # ------------------------------------------------------------
+    # 多会话
+    # ------------------------------------------------------------
+    def _ensure_sessions(self):
+        if not self._sessions:
+            first = self._make_session()
+            self._sessions.append(first)
+            self._current_id = first["id"]
+            self.history = first["messages"]
+        elif not any(s["id"] == self._current_id for s in self._sessions):
+            self._current_id = self._sessions[-1]["id"]
+            self.history = self._current_session().setdefault("messages", [])
+
+    def _sync_current(self):
+        """把界面/调用方手里的 history 同步进当前会话（单条数据源仍是 history）。"""
+        self._ensure_sessions()
+        self._current_session()["messages"] = self.history
+
+    def _title_from(self, text: str):
+        """第一条用户消息的前截断做标题（跳过附件拼出的指令行）。"""
+        session = self._current_session()
+        if (session.get("title") or "新对话") != "新对话":
+            return
+        first = ""
+        for line in str(text or "").splitlines():
+            line = line.strip()
+            if not line or line.startswith(("读一下", "分析一下")):
+                continue
+            first = line
+            break
+        if first:
+            session["title"] = first[:18] + ("…" if len(first) > 18 else "")
+
+    @staticmethod
+    def _make_session(title: str = "新对话") -> dict:
+        now = time.time()
+        sid = "s%d" % int(now * 1000)
+        return {"id": sid, "title": title or "新对话",
+                "created": now, "updated": now, "messages": []}
+
+    def _current_session(self) -> dict:
+        for session in self._sessions:
+            if session["id"] == self._current_id:
+                return session
+        return self._sessions[0]
+
+    def current_session_id(self) -> str:
+        self._ensure_sessions()
+        return self._current_id
+
+    def sessions(self) -> list:
+        """给界面用的会话摘要（按创建顺序，最早的在最前）。"""
+        self._sync_current()
+        return [{"id": s["id"], "title": s.get("title") or "新对话",
+                 "updated": s.get("updated", 0),
+                 "count": len(s.get("messages") or []),
+                 "current": s["id"] == self._current_id}
+                for s in self._sessions]
+
+    def new_session(self) -> str:
+        """新建一个空会话并切过去，返回它的 id。"""
+        self.save()                    # 先把当前会话的消息落盘
+        session = self._make_session()
+        while any(s["id"] == session["id"] for s in self._sessions):
+            session["id"] += "x"
+        self._sessions.append(session)
+        self._current_id = session["id"]
+        self.history = session["messages"]
+        self.save()
+        logger.info(f"[Memory] 新建会话 {session['id']}")
+        return session["id"]
+
+    def switch_session(self, sid: str) -> bool:
+        """切到某个会话；找不到返回 False（界面据此不做任何变化）。"""
+        self._ensure_sessions()
+        target = next((s for s in self._sessions if s["id"] == sid), None)
+        if target is None:
+            return False
+        self.save()
+        self._current_id = sid
+        self.history = target.setdefault("messages", [])
+        self._trim()
+        self.save()
+        logger.info(f"[Memory] 切换会话 {sid}")
+        return True
+
+    def delete_session(self, sid: str) -> bool:
+        """删掉整个会话（连同消息）；删的是当前会话时自动切到剩下的一个。"""
+        self._ensure_sessions()
+        if len(self._sessions) <= 1:
+            # 只剩一个：删内容但保留会话壳，界面不会出现「没有对话」的空白
+            if sid != self._current_id:
+                return False
+            self.history.clear()
+            self._current_session()["messages"] = self.history
+            self._current_session()["title"] = "新对话"
+            self.save()
+            return True
+        before = len(self._sessions)
+        self._sessions = [s for s in self._sessions if s["id"] != sid]
+        if len(self._sessions) == before:
+            return False
+        if self._current_id == sid:
+            self._current_id = self._sessions[-1]["id"]
+            self.history = self._current_session().setdefault("messages", [])
+        self.save()
+        logger.info(f"[Memory] 删除会话 {sid}")
+        return True
 
     # ------------------------------------------------------------
     # 对话历史
@@ -40,7 +156,10 @@ class MemorySystem:
         entry = {"role": role, "content": content, "ts": time.time()}
         if meta:
             entry["meta"] = meta
+        self._ensure_sessions()
         self.history.append(entry)
+        if role == "user":
+            self._title_from(content)
         self._trim()
         self._extract_preferences(content)
         self.save()
@@ -48,9 +167,11 @@ class MemorySystem:
     def add_pair(self, user_text: str, reply_text: str):
         """成对记录一轮对话"""
         now = time.time()
+        self._ensure_sessions()
         self.history.append(
             {"role": "user", "content": user_text, "ts": now}
         )
+        self._title_from(user_text)
         self.history.append(
             {"role": "assistant", "content": reply_text, "ts": now + 0.1}
         )
@@ -133,6 +254,7 @@ class MemorySystem:
         if not n:
             return 0
         self.history.clear()
+        self._current_session()["title"] = "新对话"
         self.save()
         logger.info(f"[Memory] 已清空 {n} 条对话记录（长期记忆保留）")
         return n
@@ -216,10 +338,12 @@ class MemorySystem:
     # 持久化
     # ------------------------------------------------------------
     def save(self):
-        """保存到 JSON 文件"""
+        """保存到 JSON 文件（当前会话 + 全部会话 + 全局长期记忆）"""
         try:
-            data = {"history": self.history, "preferences": self.preferences,
-                    "facts": self.facts}
+            self._sync_current()
+            data = {"sessions": self._sessions, "current": self._current_id,
+                    "history": self.history,
+                    "preferences": self.preferences, "facts": self.facts}
             with open(self._file, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
         except OSError as e:
@@ -232,13 +356,33 @@ class MemorySystem:
         try:
             with open(self._file, encoding="utf-8") as f:
                 data = json.load(f)
-            self.history = data.get("history", [])
+            sessions = data.get("sessions")
+            if isinstance(sessions, list) and sessions:
+                self._sessions = [s for s in sessions
+                                  if isinstance(s, dict) and s.get("id")]
+                for session in self._sessions:
+                    session.setdefault("messages", [])
+                    session.setdefault("title", "新对话")
+                self._current_id = str(data.get("current") or "")
+                self._ensure_sessions()
+                self.history = self._current_session()["messages"]
+            else:
+                # 老版本只有一个对话：迁进「对话 1」，原来的记录不丢
+                session = self._make_session("对话 1")
+                session["messages"] = list(data.get("history", []))
+                self._sessions = [session]
+                self._current_id = session["id"]
+                self.history = session["messages"]
             self.preferences = data.get("preferences", {})
             self.facts = [str(f) for f in data.get("facts", [])
                           if str(f).strip()]
             self._trim()
-            logger.info(f"[Memory] 已加载 {len(self.history)} 条历史记录、"
+            logger.info(f"[Memory] 已加载 {len(self._sessions)} 个会话"
+                        f"（当前 {len(self.history)} 条）、"
                         f"{len(self.facts)} 条长期记忆")
         except (OSError, json.JSONDecodeError) as e:
             logger.warning(f"[Memory] 加载失败: {e}")
             self.history = []
+            self._sessions = []
+            self._current_id = ""
+            self._ensure_sessions()

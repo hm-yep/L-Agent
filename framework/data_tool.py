@@ -129,6 +129,26 @@ def _fmt(v) -> str:
     return f"{f:,.2f}"
 
 
+def _clip(text, limit: int = 28) -> str:
+    """排行里的名字截短：标题过长会把一行摘要撑爆。"""
+    s = " ".join(str(text or "").split())
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
+def _label_col(df: pd.DataFrame):
+    """挑一列当「名字」：优先取值基本唯一的文本列（标题 / 名称 / 编号）。
+
+    没有它，「谁最高」这类问题只能回答出一串数字，模型就还得再去读原文。
+    """
+    for c in df.columns:
+        if pd.api.types.is_numeric_dtype(df[c]):
+            continue
+        vals = df[c].dropna().astype(str)
+        if len(vals) and vals.nunique() / max(len(df), 1) >= 0.5:
+            return c
+    return None
+
+
 def summarize(df: pd.DataFrame, group_by: str = "") -> str:
     """生成结论式统计摘要（纯文本逐行，长度受 config.DATA_SUMMARY_MAX 约束）。"""
     if df is None or df.empty:
@@ -157,6 +177,18 @@ def summarize(df: pd.DataFrame, group_by: str = "") -> str:
                          f"最大 {_fmt(s.max())}，标准差 {_fmt(s.std())}")
         if len(num) > 6:
             lines.append(f"（另有 {len(num) - 6} 个数值列未展开）")
+        # 明细排行：光有合计/均值回答不了「谁最高、前三是谁」。以前模型只能
+        # 再去 read_doc 硬读原文（截断后还是找不到），然后原地打转。
+        label = _label_col(df)
+        if label is not None:
+            for c in num[:2]:
+                head = df.dropna(subset=[c]).nlargest(5, c)
+                if head.empty:
+                    continue
+                pairs = "、".join(
+                    f"{_clip(head.iloc[i][label])}={_fmt(head.iloc[i][c])}"
+                    for i in range(len(head)))
+                lines.append(f"按 {c} 从高到低前 {len(head)}：{pairs}")
 
     shown = 0
     for c in cat:

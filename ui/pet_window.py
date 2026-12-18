@@ -6,14 +6,15 @@
 交互：
 - 单击角色   -> 弹出跟随角色的毛玻璃输入框
 - 按住拖拽   -> 角色移动到桌面任意位置
-- 右键角色   -> 快捷菜单（预览页面 / 设置 / 退出；查找与打开应用走输入条指令）
+- 右键角色   -> 快捷菜单卡（工作台 / 快捷 / 工具 / 设置与退出，见 ui/pet_menu.py）
 - 双击角色   -> 开心跳跃（jump 动画 + happy 表情，角色本体反应）
 - 空闲两分钟 -> 主动搭话（可在设置中关闭）
 """
 
 from PyQt5.QtCore import Qt, QRect, QTimer, QPoint, pyqtSignal
 from PyQt5.QtGui import QPainter
-from PyQt5.QtWidgets import QWidget, QApplication, QMenu, QAction
+from PyQt5.QtWidgets import QWidget, QApplication
+import os
 import time
 
 from framework import config
@@ -22,7 +23,6 @@ from ui.input_dialog import InputDialog, HistoryPanel
 from ui import theme
 from ui.icons import icon as stroke_icon
 from ui.sprite_manager import SpriteManager
-from ui.sound_manager import SoundManager
 from ui.preview_window import PreviewWindow
 from ui.ui_manager import BubbleWidget, InfoCardWidget, SettingsDialog, TrayIcon
 from framework.utils import logger
@@ -107,12 +107,9 @@ class PetWindow(QWidget):
         self._moved_during_press = False
         self._plan_card_was_visible = False   # 截图前计划卡是否可见
 
-        # ---- 音效（语音包 400 Sounds Pack）----
-        self.sound = SoundManager()
-
-        # ---- UI 组件（气泡/卡片带音效）----
-        self.bubble = BubbleWidget(sound=self.sound)
-        self.card = InfoCardWidget(sound=self.sound)
+        # ---- UI 组件 ----
+        self.bubble = BubbleWidget()
+        self.card = InfoCardWidget()
         self.input_box = InputDialog()
         self.settings = SettingsDialog()
         self.tray = TrayIcon()
@@ -120,6 +117,9 @@ class PetWindow(QWidget):
         self.workspace = None                # 可最大化的主工作台（懒加载）
         self._workspace_was_visible = False  # 截图前工作台是否可见
         self._workspace_mode = False         # 工作台打开中：桌宠本体与浮层整体消失
+        # 让 Framework 知道真正的窗口在哪：工作台模式下要靠它决定
+        # 「计划卡弹桌宠」还是「改在对话流里确认」（core._in_workspace）
+        self.fw.pet_window = self
 
         # ---- 注册 Framework 回调 ----
         self.fw.register_callback("show_bubble", self._on_bubble)
@@ -133,6 +133,8 @@ class PetWindow(QWidget):
 
         # ---- 输入框提交 ----
         self.input_box.command_submitted.connect(self._on_command)
+        # 输入条选到 PPT/Word：不再只是「读一下」，直接进入改写流程
+        self.input_box.document_picked.connect(self._on_document_picked)
         # ---- 聊天记录面板（独立窗口）：绑定记忆系统，随对话更新 ----
         self.history_panel = HistoryPanel()
         self.history_panel.bind_memory(self.fw.memory)
@@ -152,8 +154,7 @@ class PetWindow(QWidget):
         self.settings.pexels_key_changed.connect(self._set_pexels_key)
         self.settings.vision_config_changed.connect(self._set_vision_config)
         self.settings.websearch_key_changed.connect(self._set_websearch_key)
-        self.settings.sound_changed.connect(self.sound.set_enabled)
-        self.settings.volume_changed.connect(self.sound.set_volume)
+        self.settings.reasoning_changed.connect(self._set_reasoning_effort)
         self.settings.ai_config_changed.connect(self._apply_ai_config)
         self.settings.test_ai_requested.connect(self._test_ai_connection)
         self.settings.lora_config_changed.connect(self._apply_lora_config)
@@ -187,6 +188,13 @@ class PetWindow(QWidget):
         self._idle_seconds = 0
         self._proactive_enabled = config.PROACTIVE_ENABLED
         self._idle_timer.start()
+
+        # ---- 空闲预热工作台：启动两秒后离屏把工作台建好，首次点开不用等 ----
+        self._ws_prewarm_timer = QTimer(self)
+        self._ws_prewarm_timer.setSingleShot(True)
+        self._ws_prewarm_timer.setInterval(2500)
+        self._ws_prewarm_timer.timeout.connect(self._prewarm_workspace)
+        self._ws_prewarm_timer.start()
 
         # ---- 待机散步 ----
         self.fw.pet.start_wander()
@@ -228,9 +236,7 @@ class PetWindow(QWidget):
     def on_set_pose(self, pose: str):
         """Framework 姿态回调：切换姿态并按新帧率重启定时器"""
         self.sprite.set_pose(pose)
-        if pose == "jump":
-            self.sound.play("whoosh")
-        elif pose == "attack":
+        if pose == "attack":
             # 单次表演：挥完一轮剑自动回 idle（不覆盖期间的新姿态）
             QTimer.singleShot(self.sprite.pose_duration_ms() + 60,
                               self._finish_attack)
@@ -262,7 +268,7 @@ class PetWindow(QWidget):
             self._press_pos = event.globalPos()
             self._idle_seconds = 0
         elif event.button() == Qt.RightButton:
-            self._menu.exec_(event.globalPos())
+            self._menu.popup_at(event.globalPos())
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -270,9 +276,10 @@ class PetWindow(QWidget):
             new_pos = event.globalPos() - self._drag_offset
             if self._press_pos and (new_pos - self._press_pos).manhattanLength() > 6:
                 self._moved_during_press = True
-            self.move(new_pos)
+            # 只报给控制器：窗口 move 与浮层跟随都在 position_changed 的回调里
+            # 做。以前这里自己也 move 一次、再同步一次，等于每个鼠标事件搬两遍
+            # 窗口——拖动时那点迟滞就是这么来的。
             self.fw.pet.set_position(new_pos.x(), new_pos.y())
-            self._sync_followers()
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
@@ -315,9 +322,17 @@ class PetWindow(QWidget):
 
     def _on_command(self, text: str):
         """用户提交指令 -> Framework"""
-        self.sound.play("click")
         self.command_sent.emit(text)
         self.fw.send_command(text)
+
+    def _on_document_picked(self, path: str):
+        """输入条选到 PPT/Word：读取它并进入「等待修改要求」。
+
+        与「把文件拖到桌宠身上」是同一条路（fw.request_doc_edit），
+        所以改文件只剩聊天框这一个入口，右键菜单里不再单列一项。
+        读进来的内容不落盘、也不直接改：用户下一句话才是修改要求。
+        """
+        self.fw.request_doc_edit(path)
 
     # ============================================================
     # Framework 回调与位置同步
@@ -396,53 +411,48 @@ class PetWindow(QWidget):
     # ============================================================
     # 右键快捷菜单
     # ============================================================
-    def _build_menu(self) -> QMenu:
-        menu = QMenu(self)
-        act_workspace = QAction("打开工作台（可最大化）", menu)
-        act_workspace.triggered.connect(self.open_workspace)
-        act_preview = QAction("预览页面", menu)
-        act_preview.triggered.connect(self.show_preview)
-        act_edit_doc = QAction("修改文件（PPT/Word）", menu)
-        act_edit_doc.triggered.connect(self._pick_doc_to_edit)
-        act_workflows = QAction("工作流模板", menu)
-        act_workflows.triggered.connect(self._show_workflows)
-        act_memory = QAction("我的记忆", menu)
-        act_memory.triggered.connect(self._show_memory)
-        act_reminders = QAction("我的提醒", menu)
-        act_reminders.triggered.connect(self._show_reminders)
-        act_todos = QAction("我的待办", menu)
-        act_todos.triggered.connect(self._show_todos)
-        act_deliveries = QAction("我的交付", menu)
-        act_deliveries.triggered.connect(self._show_deliveries)
-        act_worklog = QAction("工作日志", menu)
-        act_worklog.triggered.connect(self._show_worklog)
-        act_undo = QAction("撤销上一轮", menu)
-        act_undo.triggered.connect(lambda: self.fw.send_command("撤销"))
-        act_skills = QAction("我的技能", menu)
-        act_skills.triggered.connect(lambda: self.fw.send_command("技能列表"))
-        act_save_skill = QAction("把上一轮存成技能", menu)
-        act_save_skill.triggered.connect(
-            lambda: self.fw.send_command("存成技能"))
-        act_settings = QAction("设置", menu)
-        act_settings.triggered.connect(self.show_settings)
-        act_exit = QAction("退出", menu)
-        act_exit.triggered.connect(self.quit_app)
-        for a in (act_workspace, act_preview, act_edit_doc, act_workflows, act_undo,
-                  act_save_skill, act_skills, act_memory, act_reminders,
-                  act_todos, act_deliveries, act_worklog, act_settings,
-                  act_exit):
-            menu.addAction(a)
+    def _build_menu(self):
+        """右键菜单 = 工作台左导航的一张镜像卡（见 ui/pet_menu.py）。
+
+        分组与顺序完全照抄工作台：常用（对话 / 自我进化 / 我的技能 / 我的交付）、
+        系统（关于与设置），点哪个就直接落到工作台那一页。桌宠这边不再另开
+        简化版对话框，也不再多出「快捷 / 工具」这类工作台没有的选项——
+        两个入口摆在一起看不出差别，才叫同步。
+        撤销、待办、提醒、工作流、日志改由凌零在对话里按需自己做，不再单列
+        手动入口；「修改文件」并进聊天框的选文件。
+        """
+        from ui.pet_menu import PetMenu
+
+        menu = PetMenu(self)
+        menu.add_brand("凌零", "桌面 AI 数字员工")
+        menu.add_primary("打开工作台", "maximize", self.open_workspace)
+
+        menu.add_section("常用")
+        menu.add_row("对话", "chat",
+                     lambda: self._open_workspace_page("chat"))
+        menu.add_row("自我进化", "sparkle",
+                     lambda: self._open_workspace_page("evolve"))
+        menu.add_row("我的技能", "list",
+                     lambda: self._open_workspace_page("skills"))
+        menu.add_row("我的交付", "deliveries",
+                     lambda: self._open_workspace_page("deliveries"))
+
+        menu.add_section("系统")
+        menu.add_row("关于与设置", "about",
+                     lambda: self._open_workspace_page("about"))
+
+        menu.add_rule()
+        menu.add_row("设置", "settings", self.show_settings)
+        menu.add_row("退出", "x", self.quit_app, danger=True)
         return menu
 
-    def _pick_doc_to_edit(self):
-        """右键菜单：选一个 pptx/docx 交给凌零修改"""
-        from PyQt5.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getOpenFileName(
-            self, "选择要修改的文件", "",
-            "文档 (*.pptx *.docx);;PPT (*.pptx);;Word (*.docx);;"
-            "所有文件 (*)")
-        if path:
-            self.fw.request_doc_edit(path)
+    def _open_workspace_page(self, key: str):
+        """右键菜单直接落在工作台的某一页，页签与左导航用同一份 PAGE_DEFS。"""
+        self.open_workspace()
+        if self.workspace is None:
+            return
+        from ui.workspace_window import page_index
+        self.workspace.switch_page(page_index(key))
 
     def _show_workflows(self):
         """右键菜单：一键工作流模板（选中运行，凌零按模板自动编排多步任务）"""
@@ -493,7 +503,6 @@ class PetWindow(QWidget):
                         if t["name"] == name), None)
             if tpl:
                 dlg.close()
-                self.sound.play("click")
                 self.fw.send_command(tpl["command"])
             else:
                 _flash_label(status, "注意：找不到这个模板，请重新选择")
@@ -501,69 +510,6 @@ class PetWindow(QWidget):
         run_btn.clicked.connect(do_run)
         close_btn.clicked.connect(dlg.close)
         dlg.resize(780, 420)
-        dlg.show()
-
-    def _show_memory(self):
-        """右键菜单：查看/管理长期记忆（AI 通过 remember 动作写入的内容）"""
-        from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QListWidget,
-                                     QHBoxLayout, QPushButton, QLabel)
-        dlg = QDialog(self)
-        dlg.setWindowTitle("凌零的长期记忆")
-        layout = QVBoxLayout(dlg)
-
-        def _tip_text():
-            return (f"共 {len(self.fw.memory.facts)} 条"
-                    f"（凌零长期记着，重启不丢）：")
-
-        tip = QLabel(_tip_text())
-        layout.addWidget(tip)
-        listw = QListWidget()
-        for fact in self.fw.memory.facts:
-            listw.addItem(fact)
-        layout.addWidget(listw)
-        status = _make_status(layout)
-        btns = QHBoxLayout()
-        del_btn = QPushButton("删除选中")
-        clear_btn = QPushButton("全部清空")
-        close_btn = QPushButton("关闭")
-        btns.addWidget(del_btn)
-        btns.addWidget(clear_btn)
-        btns.addStretch()
-        btns.addWidget(close_btn)
-        layout.addLayout(btns)
-
-        def do_del():
-            row = listw.currentRow()
-            if row < 0:
-                _flash_label(status, "注意：请先选中一条记忆")
-                return
-            if self.fw.memory.forget_fact(row) is not None:
-                listw.takeItem(row)
-                tip.setText(_tip_text())
-                _flash_label(status, "✓ 已删除这条记忆")
-            else:
-                _flash_label(status, "! 删除失败：这条记忆已不存在")
-
-        def do_clear():
-            n = len(self.fw.memory.facts)
-            if not n:
-                _flash_label(status, "本来就没有记忆可清空")
-                return
-            if not _confirm_action(
-                    dlg, "清空长期记忆",
-                    "确定删除全部 %d 条长期记忆吗？此操作不可撤销。" % n):
-                _flash_label(status, "已取消，记忆未改动")
-                return
-            self.fw.memory.facts.clear()
-            self.fw.memory.save()
-            listw.clear()
-            tip.setText(_tip_text())
-            _flash_label(status, "✓ 已清空 %d 条记忆" % n)
-
-        del_btn.clicked.connect(do_del)
-        clear_btn.clicked.connect(do_clear)
-        close_btn.clicked.connect(dlg.close)
-        dlg.resize(380, 420)
         dlg.show()
 
     def _show_reminders(self):
@@ -667,7 +613,7 @@ class PetWindow(QWidget):
                     item.setText(f"{t['text']}　（已完成）")
                     item.setIcon(stroke_icon(
                         "check-circle", theme.T("GOOD"), 16))
-                    item.setForeground(QBrush(QColor(160, 150, 135)))
+                    item.setForeground(QBrush(theme.Q("TEXT3")))
                     item.setData(Qt.UserRole, (i + 1, None))
                 else:
                     open_n += 1
@@ -677,7 +623,7 @@ class PetWindow(QWidget):
             if not self.fw.tasks.todos:
                 ph = QListWidgetItem("（空空如也，让凌零帮你记点事吧）")
                 ph.setFlags(Qt.NoItemFlags)
-                ph.setForeground(QBrush(QColor(170, 158, 142)))
+                ph.setForeground(QBrush(theme.Q("TEXT3")))
                 listw.addItem(ph)
             if 0 <= row < listw.count():
                 listw.setCurrentRow(row)
@@ -744,112 +690,6 @@ class PetWindow(QWidget):
         close_btn.clicked.connect(dlg.close)
         dlg.resize(780, 660)
         dlg.show()
-
-    def _show_deliveries(self):
-        """右键菜单：查看/打开凌零交付过的文件（可验收的工作成果）"""
-        import os as _os
-        from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QListWidget,
-                                     QListWidgetItem, QHBoxLayout,
-                                     QPushButton, QLabel)
-
-        dlg = QDialog(self)
-        dlg.setWindowTitle("凌零的交付")
-        layout = QVBoxLayout(dlg)
-        layout.setSpacing(12)
-        layout.setContentsMargins(18, 16, 18, 16)
-
-        kind_label = {"ppt": "PPT", "doc": "Word", "xlsx": "Excel",
-                      "html": "网页"}
-
-        def _tip_text():
-            n = len(self.fw.tasks.deliveries)
-            return (f"凌零交付过 {n} 份文件（双击即可打开）："
-                    if n else "还没有交付记录。让凌零做个 PPT / 报告试试：")
-
-        tip = QLabel(_tip_text())
-        layout.addWidget(tip)
-        listw = QListWidget()
-        listw.itemDoubleClicked.connect(
-            lambda item: self._open_path(item.data(Qt.UserRole), status))
-        layout.addWidget(listw, 1)
-
-        def _refresh():
-            listw.clear()
-            for d in self.fw.tasks.deliveries:
-                lt = time.localtime(d.get("ts", 0))
-                item = QListWidgetItem(
-                    f"{d['name']}　（{kind_label.get(d.get('kind'), '文件')}"
-                    f"，{time.strftime('%m-%d %H:%M', lt)}）")
-                item.setIcon(stroke_icon("file-text", theme.T("TEXT2"), 16))
-                item.setData(Qt.UserRole, d.get("path"))
-                listw.addItem(item)
-            if not self.fw.tasks.deliveries:
-                ph = QListWidgetItem("（空空如也，吩咐凌零做份文档吧）")
-                ph.setFlags(Qt.NoItemFlags)
-                listw.addItem(ph)
-            tip.setText(_tip_text())
-
-        _refresh()
-        status = _make_status(layout)
-        btns = QHBoxLayout()
-        open_btn = _icon_button("打开选中", "folder")
-        del_btn = _icon_button("删除记录", "trash")
-        close_btn = QPushButton("关闭")
-        btns.addWidget(open_btn)
-        btns.addWidget(del_btn)
-        btns.addStretch()
-        btns.addWidget(close_btn)
-        layout.addLayout(btns)
-
-        def _selected_path():
-            row = listw.currentRow()
-            return listw.item(row).data(Qt.UserRole) if row >= 0 else None
-
-        def do_open():
-            self._open_path(_selected_path(), status)
-
-        def do_del():
-            row = listw.currentRow()
-            if row < 0:
-                _flash_label(status, "注意：请先选中一条交付记录")
-                return
-            if self.fw.tasks.remove_delivery(row + 1) is not None:
-                _refresh()
-                _flash_label(status, "✓ 已删除这条交付记录")
-            else:
-                _flash_label(status, "! 删除失败：记录已变化，请重试")
-
-        open_btn.clicked.connect(do_open)
-        del_btn.clicked.connect(do_del)
-        close_btn.clicked.connect(dlg.close)
-        dlg.resize(780, 620)
-        dlg.show()
-
-    def _open_path(self, path, label=None):
-        """用系统默认程序打开交付文件；成功、没选中、文件丢失都有反馈。"""
-        import os as _os
-
-        def _say(msg):
-            if label is not None:
-                _flash_label(label, msg)
-            else:
-                self.tray.showMessage("凌零 · 交付", msg,
-                                      TrayIcon.Information, 3000)
-
-        if not path:
-            _say("注意：请先选中一份交付记录")
-            return False
-        if not _os.path.exists(path):
-            _say("注意：文件已不在原位置：%s" % path)
-            return False
-        try:
-            _os.startfile(path)     # noqa: S606 Windows 专用
-        except OSError as e:
-            logger.warning(f"[Deliveries] 打开失败: {e}")
-            _say("注意：打开失败：%s" % e)
-            return False
-        _say("✓ 已在默认程序打开：%s" % _os.path.basename(str(path)))
-        return True
 
     def _show_worklog(self):
         """右键菜单：凌零的工作日志（数字员工做过的事，按时间流水）"""
@@ -935,12 +775,8 @@ class PetWindow(QWidget):
                 return
         event.ignore()
 
-    def open_workspace(self):
-        """点开可最大化的主工作台（右键 / 托盘 / 输入条三处入口共用）。
-
-        懒加载：第一次才构造窗口；关闭只隐藏不销毁，下次点开立刻回来。
-        首次打开默认按记住的偏好最大化，用户切成窗口模式后会被记住。
-        """
+    def _ensure_workspace(self):
+        """第一次用时才构造工作台窗口，之后一直复用（关闭只是隐藏）。"""
         if self.workspace is None:
             from ui.workspace_window import WorkspaceWindow
             self.workspace = WorkspaceWindow(self.fw)
@@ -949,7 +785,28 @@ class PetWindow(QWidget):
             self.workspace.quit_requested.connect(self.quit_app)
             # 工作台关掉/回桌宠时，把桌宠本体重新放出来
             self.workspace.workspace_closed.connect(self._on_workspace_closed)
-        self.workspace.open_workspace()
+        return self.workspace
+
+    def _prewarm_workspace(self):
+        """启动后趁空闲把工作台离屏建好：第一次点开不再等那 200ms 的开窗。
+
+        只建不显（WA_DontShowOnScreen，见 WorkspaceWindow.prewarm_display），
+        屏幕上什么都不多出来；用户没点开工作台时这段开销落在空闲时段。
+        """
+        if self.workspace is not None or self._workspace_mode:
+            return
+        try:
+            self._ensure_workspace().prewarm_display()
+        except Exception as e:      # noqa: BLE001 预热失败不影响正常打开
+            logger.warning(f"[PetWindow] 工作台预热失败: {e}")
+
+    def open_workspace(self):
+        """点开可最大化的主工作台（右键 / 托盘 / 输入条三处入口共用）。
+
+        懒加载：第一次才构造窗口；关闭只隐藏不销毁，下次点开立刻回来。
+        首次打开默认按记住的偏好最大化，用户切成窗口模式后会被记住。
+        """
+        self._ensure_workspace().open_workspace()
         # 工作台铺开后收起桌宠本体与浮层，避免两者叠在桌面上
         self._hide_pet_for_workspace()
 
@@ -1026,7 +883,6 @@ class PetWindow(QWidget):
         """用户在设置界面保存的 DeepSeek 配置（自动切换真实AI并持久化）"""
         self.fw.set_ai_config(api_key, base_url, model)
         self.settings.set_ai_status(self.fw.ai_status_text())
-        self.sound.play("click")
 
     def _test_ai_connection(self, api_key: str, base_url: str, model: str):
         """后台线程测试连接，避免界面卡住"""
@@ -1059,7 +915,6 @@ class PetWindow(QWidget):
         """用户在设置界面保存的本地微调模型配置（自动持久化）"""
         self.fw.set_lora_config(enabled, base_model, adapter_path, device)
         self.settings.set_lora_status(self.fw.lora_status_text())
-        self.sound.play("click")
 
     def _test_lora(self, base_model: str, adapter_path: str, device: str):
         """后台线程测试本地微调模型能不能加载（加载很慢，别卡住界面）"""
@@ -1128,6 +983,15 @@ class PetWindow(QWidget):
         config.save_user_settings(websearch_key=key)
         logger.info(f"[Settings] 搜索Key: {'已设置' if key else '已清除'}")
 
+    def _set_reasoning_effort(self, effort: str):
+        """推理等级（低/中/高作为 reasoning_effort 发出去，下一句话生效）"""
+        try:
+            self.fw.set_ai_config(reasoning_effort=effort)
+        except Exception as e:  # noqa: BLE001 写盘失败要在界面上说清楚
+            logger.warning(f"[Settings] 推理等级保存失败: {e}")
+            return
+        self.settings.set_ai_status(self.fw.ai_status_text())
+
     # ============================================================
     # 空闲检测（主动互动）
     # ============================================================
@@ -1151,7 +1015,10 @@ class PetWindow(QWidget):
         logger.info("[PetWindow] 退出")
         if self.workspace is not None:
             try:
-                self.workspace.save_state()
+                # 只预热、从没真正打开过的工作台不落盘：那时「最大化」偏好
+                # 还没生效，写进去会把用户的选择清成 false。
+                if self.workspace.isVisible():
+                    self.workspace.save_state()
                 self.workspace.detach()
             except Exception as e:      # noqa: BLE001 收尾不能挡住退出
                 logger.warning(f"[PetWindow] 工作台收尾失败: {e}")

@@ -30,9 +30,26 @@ if "--voice-worker" in sys.argv[1:]:
 # RAG 子进程（见 framework/rag_worker.py）。同理，必须在 PyQt5
 # 导入之前处理，避免子进程加载 Qt 与 PyTorch 冲突。
 if "--rag-worker" in sys.argv[1:]:
-    from framework.rag_worker import _worker_main as _rag_worker_main
-    _rag_worker_main()
-    raise SystemExit(0)
+    # 窗口化 exe 的顶层异常会被 PyInstaller 弹成「Unhandled exception in
+    # script」对话框，直接盖在用户界面上。子进程失败应当安静收工，
+    # 由主进程把「知识库不可用 + 原因」显示在界面上。
+    try:
+        from framework.rag_worker import _worker_main as _rag_worker_main
+        _rag_worker_main()
+    except BaseException:      # noqa: BLE001 子进程里没有更上层的兜底
+        try:
+            import os
+            import tempfile
+            import time
+            import traceback
+            path = os.path.join(tempfile.gettempdir(),
+                                "lingling_rag_worker.log")
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(time.strftime("[%H:%M:%S] ")
+                        + traceback.format_exc() + "\n")
+        except Exception:      # noqa: BLE001 排查日志失败也不能再抛
+            pass
+    raise SystemExit(1)
 
 from PyQt5.QtCore import QTimer
 from PyQt5.QtWidgets import QApplication
@@ -121,18 +138,6 @@ def run_selftest(window: PetWindow):
         check("白名单拦截", ok is False)
     QTimer.singleShot(7000, test_whitelist)
 
-    # T+7.5s: 音效系统测试
-    def test_sound():
-        check("音效文件可用", window.sound.available())
-        window.sound.play("bubble")
-        window.sound.play("card")
-        check("音效播放无异常", True)
-        window.sound.set_enabled(False)
-        check("音效可关闭", not window.sound.enabled)
-        window.sound.set_enabled(True)
-        check("音效可开启", window.sound.enabled)
-    QTimer.singleShot(7500, test_sound)
-
     # T+8s: 设置窗口
     def test_settings():
         import os
@@ -164,7 +169,7 @@ def run_selftest(window: PetWindow):
         dlg.close()
     QTimer.singleShot(8000, test_settings)
 
-    # T+8.2s: 工作台「网页调试台」页内嵌的入场券
+    # T+8.2s: 对话页右侧「内置网页」的入场券
     def test_web_engine_boot():
         """此刻 QApplication 已经存在，正好复现工作台的懒加载时机。
 
@@ -443,7 +448,7 @@ def main():
     from ui import theme
     enable_high_dpi()
 
-    # 同样是「必须在 QApplication 之前」的进程级属性，但它挡的是工作台「网页调试台」页：
+    # 同样是「必须在 QApplication 之前」的进程级属性，但它挡的是对话页的内置网页：
     # 不设的话，懒加载里的 `from PyQt5.QtWebEngineWidgets import QWebEngineView`
     # 会抛 ImportError（PyQt 就靠这个属性判断初始化时机），内嵌网页台在
     # 任何一次正常启动里都只能降级成说明卡——而包其实装着。
